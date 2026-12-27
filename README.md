@@ -9,7 +9,7 @@ A physics-based puzzle game where you don't control the character—you control 
 ## 🎮 Game Concept
 
 **Second-Order Mechanics** - Instead of directly controlling the player ball, you manipulate the environment's physics constants:
-- **Gravity Direction**: Change which way gravity pulls (up, down, left, right)
+- **Gravity Direction**: Point gravity in any direction
 - **Air Density**: Adjust drag/damping to control ball momentum
 
 This creates a unique puzzle experience where planning and physics understanding are key to success.
@@ -17,7 +17,9 @@ This creates a unique puzzle experience where planning and physics understanding
 ## ✨ Features
 
 ### Core Gameplay
-- 🎯 **20 Handcrafted Levels** across 4 difficulty tiers
+- 🎯 **32 Levels**: a 20-level campaign plus 12 teamwork levels
+- 🔊 **Synthesized sound** (mute button in game)
+- 👻 **Ghost replay** of your fastest run on each level
 - 💀 **Lives System** with hazard-based respawning
 - ⏱️ **Time-Based Scoring** - faster completions earn higher scores
 - 🎨 **Dynamic Particle Effects** - visualize air density and physics
@@ -38,20 +40,40 @@ This creates a unique puzzle experience where planning and physics understanding
 
 ## 🕹️ Controls
 
+Every control also has an on-screen button for touch.
+
 | Key | Action |
 |-----|--------|
-| **Arrow Keys** | Change gravity direction (↑↓←→) |
-| **W** | Increase air density (more drag) |
-| **S** | Decrease air density (less drag) |
-| **R** | Restart current level |
-| **ESC** | Pause/Resume game |
+| **Joystick** | Drag to point gravity in any direction |
+| **Arrow Keys** | Change gravity direction; hold two for a diagonal |
+| **Space** | Release the ball without changing gravity |
+| **W / S** | Thicker / thinner air |
+| **R** | Restart level |
+| **ESC** | Pause / resume |
+
+Each level waits until you choose a direction, so you can plan first.
 
 ## 📊 Difficulty Levels
 
-- 🟢 **Easy** (Levels 1-4): 3-5 lives, gentle introduction
-- 🟡 **Medium** (Levels 5-8): 3 lives, complex navigation
-- 🔴 **Hard** (Levels 9-12): 2-3 lives, precision required
-- 🟣 **Insane** (Levels 13-20): 1-2 lives, master-level challenges
+- 🟢 **Easy** (1-4): 5 lives
+- 🟡 **Medium** (5-8): 4 lives
+- 🔴 **Hard** (9-12): 4 lives
+- 🟣 **Insane** (13-20): 3 lives
+- 🤝 **Teamwork** (21-32): 4 lives, playable in any order
+
+## 🧩 Teamwork Mechanics
+
+| Level key | Effect |
+|-----------|--------|
+| `start_pos` as a list | Several balls share one gravity |
+| `goals` | One colored goal per ball; a ball stays once it arrives |
+| `goal_rect` only | Every ball goes into the same goal |
+| `together: true` | All balls must be in the goal at the same moment |
+| `switches` | `plate` opens `door`; with `hold` the door stays open only while pressed |
+| `zones` | No gravity inside; a ball keeps drifting |
+| `hint` | Message shown before the level starts |
+
+`level_id` is a permanent name used by save data. The number shown in game is the position in the file, so you can reorder levels freely.
 
 ## 🛠️ Technical Details
 
@@ -64,8 +86,12 @@ This creates a unique puzzle experience where planning and physics understanding
 ### Project Structure
 ```
 gravity-puzzle/
-├── main.py           # Main game engine
+├── main.py           # Screens, input and drawing
+├── world.py          # Physics rules
+├── sound.py          # Synthesized sounds
+├── ghosts.json       # Best runs (auto-generated)
 ├── levels.json       # Level definitions
+├── assets/           # Poppins font (SIL Open Font License)
 ├── save_data.json    # Player progress (auto-generated)
 └── README.md         # This file
 ```
@@ -81,6 +107,7 @@ Each level in `levels.json` contains:
     "start_pos": [100, 300],
     "gravity_start": [0, 900],
     "damping_start": 0.9,
+    "par": 1,
     "goal_rect": [700, 250, 50, 100],
     "walls": [[x, y, width, height], ...],
     "hazards": [[x, y, width, height], ...]
@@ -111,23 +138,18 @@ python main.py
 - Instant switching allows for mid-air direction changes
 - Strategic gravity flips are essential for complex levels
 
-### Air Density (Damping)
-- Range: 0.1 (thin air, high speed) to 1.0 (thick air, slow motion)
-- Higher damping = more control but slower movement
-- Lower damping = faster but harder to control
-- Visual feedback via particle trail colors
+### Air Thickness
+- Shown as 0-100%. Thicker air slows the ball and makes it easier to steer
+- `damping_start` in the level file is Pymunk damping: the share of speed kept each second, so a **lower** number means **thicker** air
+- Drifting dust shows the gravity direction and the air thickness
 
 ### Hazards
-- Red pulsing zones with decorative spikes
-- Instant death on contact (costs one life)
-- Respawn at level start if lives remain
-- Game over returns to main menu
+- Coral striped blocks; touching one costs a life
+- Losing all lives restarts the level with full lives
 
 ### Scoring
-- Formula: `Score = 10,000 - (time_in_frames × 10)`
-- Faster completion = higher score
-- Best score saved per level
-- Encourages both completion and speed
+- `Score = 10,000 - (frames × 2)`, never below 100
+- Stars: one for clearing, one for losing no life, one for staying within par gravity changes
 
 ## 🏆 Progression System
 
@@ -142,7 +164,9 @@ python main.py
 Game automatically saves to `save_data.json`:
 ```json
 {
+    "version": 2,
     "unlocked_levels": 5,
+    "level_stars": {"1": 3, "2": 2},
     "level_scores": {
         "1": 9850,
         "2": 9200

@@ -1,691 +1,1010 @@
-import pygame
-import pymunk
-import pymunk.pygame_util
+"""Gravity Puzzle: you don't move the ball, you change the laws around it."""
+import hashlib
 import json
-import random
 import math
 import os
+import random
 
-# --- Configuration ---
-WIDTH, HEIGHT = 800, 600
-FPS = 60
-BALL_RADIUS = 15
-SAVE_FILE = "save_data.json"
-CUSTOM_LEVEL_FILE = "custom_level.json"
+import pygame
 
-# --- Helper Classes ---
+from sound import Sounds
+from world import BALL_RADIUS, FPS, World, as_balls
+
+# --- Configuration -----------------------------------------------------------
+W, H = 1024, 700                       # logical canvas, scaled to any screen
+FIELD = pygame.Rect(16, 80, 800, 600)  # the 800x600 level area
+GRAVITY = 900
+THICKEST = 0.02                        # pymunk damping at 100% air
+AIR_STEP = 0.01
+STICK_CENTER = (924, 204)
+STICK_RADIUS = 82
+STICK_DEAD = 18                        # touches this close to the middle are ignored
+SNAP = math.radians(8)                 # pull near-straight angles to exactly straight
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LEVEL_FILE = os.path.join(HERE, "levels.json")
+SAVE_FILE = os.path.join(HERE, "save_data.json")
+CUSTOM_LEVEL_FILE = os.path.join(HERE, "custom_level.json")
+GHOST_FILE = os.path.join(HERE, "ghosts.json")
+SAVE_VERSION = 2
+CAMPAIGN = 20                          # levels 1-20 unlock in order; later ones are open
+BALL_COLORS = [(255, 200, 87), (108, 196, 255), (224, 140, 255)]
+REDESIGNED = {3, 4, 7, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20}
+
+# --- Palette -----------------------------------------------------------------
+INK = (20, 22, 56)
+FIELD_TOP = (43, 48, 112)
+FIELD_BOTTOM = (29, 32, 82)
+PANEL = (38, 42, 98)
+PANEL_HI = (58, 64, 138)
+TEXT = (244, 245, 255)
+MUTED = (160, 167, 222)
+WALL = (201, 206, 245)
+WALL_EDGE = (132, 140, 204)
+CORAL = (255, 93, 115)
+CORAL_DARK = (190, 48, 86)
+MINT = (94, 242, 194)
+AMBER = (255, 200, 87)
+
+ARROWS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+KEY_DIRS = {pygame.K_UP: "up", pygame.K_DOWN: "down",
+            pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}
+TIERS = {"easy": MINT, "medium": AMBER, "hard": (255, 145, 90), "insane": CORAL}
+
+
+def damping_to_air(damping):
+    return math.log(max(damping, THICKEST)) / math.log(THICKEST)
+
+
+def air_to_damping(air):
+    return THICKEST ** air
+
+
+def angle_gap(a, b):
+    return abs((a - b + math.pi) % math.tau - math.pi)
+
+
+def mix(a, b, t):
+    return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+
 
 class Particle:
-    """Simple particle for trail and explosion effects"""
-    def __init__(self, x, y, vx, vy, color, lifetime=30):
-        self.x = x
-        self.y = y
-        self.vx = vx
-        self.vy = vy
-        self.color = color
-        self.lifetime = lifetime
-        self.max_lifetime = lifetime
-        self.size = random.randint(2, 5)
-    
+    def __init__(self, x, y, vx, vy, color, life, size):
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+        self.color, self.life, self.max_life, self.size = color, life, life, size
+
     def update(self):
         self.x += self.vx
         self.y += self.vy
-        self.vy += 0.3
-        self.vx *= 0.98
-        self.lifetime -= 1
-    
+        self.vx *= 0.94
+        self.vy *= 0.94
+        self.life -= 1
+
     def draw(self, screen):
-        if self.lifetime > 0:
-            faded_color = tuple(int(c * (self.lifetime / self.max_lifetime)) for c in self.color[:3])
-            pygame.draw.circle(screen, faded_color, (int(self.x), int(self.y)), self.size)
-    
-    def is_alive(self):
-        return self.lifetime > 0
+        t = self.life / self.max_life
+        pygame.draw.circle(screen, mix(FIELD_BOTTOM, self.color, t),
+                           (int(self.x), int(self.y)), max(1, int(self.size * t)))
 
-class Button:
-    """Simple button class for menu"""
-    def __init__(self, x, y, width, height, text, color, hover_color, text_col=(255,255,255)):
-        self.rect = pygame.Rect(x, y, width, height)
-        self.text = text
-        self.color = color
-        self.hover_color = hover_color
-        self.text_col = text_col
-        self.is_hovered = False
-        self.is_pressed = False # For continuous press detection (touch controls)
-    
-    def draw(self, screen, font):
-        color = self.hover_color if (self.is_hovered or self.is_pressed) else self.color
-        pygame.draw.rect(screen, color, self.rect, border_radius=10)
-        pygame.draw.rect(screen, (255, 255, 255), self.rect, 3, border_radius=10)
-        
-        if self.text:
-            text_surf = font.render(self.text, True, self.text_col)
-            text_rect = text_surf.get_rect(center=self.rect.center)
-            screen.blit(text_surf, text_rect)
-    
-    def handle_event(self, event):
-        if event.type == pygame.MOUSEMOTION:
-            self.is_hovered = self.rect.collidepoint(event.pos)
-        elif event.type == pygame.MOUSEBUTTONDOWN:
-            if self.rect.collidepoint(event.pos):
-                self.is_pressed = True
-                return True
-        elif event.type == pygame.MOUSEBUTTONUP:
-            self.is_pressed = False
-        return False
-
-class TouchInterface:
-    """Handles on-screen controls for mobile/touch"""
-    def __init__(self):
-        size = 50
-        gap = 10
-        # D-Pad positioning (Bottom Right)
-        base_x = WIDTH - 150
-        base_y = HEIGHT - 150
-        
-        self.btn_up = Button(base_x + size + gap, base_y, size, size, "U", (50, 50, 50), (100, 100, 100))
-        self.btn_down = Button(base_x + size + gap, base_y + (size + gap)*2, size, size, "D", (50, 50, 50), (100, 100, 100))
-        self.btn_left = Button(base_x, base_y + size + gap, size, size, "L", (50, 50, 50), (100, 100, 100))
-        self.btn_right = Button(base_x + (size + gap)*2, base_y + size + gap, size, size, "R", (50, 50, 50), (100, 100, 100))
-        
-        # Action Buttons (Bottom Left)
-        self.btn_w = Button(20, HEIGHT - 120, size, size, "W+", (50, 50, 150), (80, 80, 200)) # Increase density
-        self.btn_s = Button(20, HEIGHT - 60, size, size, "S-", (150, 50, 50), (200, 80, 80))  # Decrease density
-        
-        self.pause_btn = Button(WIDTH - 60, 10, 50, 50, "||", (200, 100, 50), (255, 150, 100))
-
-        self.buttons = [self.btn_up, self.btn_down, self.btn_left, self.btn_right, 
-                        self.btn_w, self.btn_s, self.pause_btn]
-
-    def draw(self, screen, font):
-        for btn in self.buttons:
-            btn.draw(screen, font)
-
-    def handle_event(self, event):
-        action = None
-        for btn in self.buttons:
-            if btn.handle_event(event):
-                if btn == self.pause_btn:
-                    action = "PAUSE"
-        return action
-
-    def get_input_state(self):
-        """Returns dict of pressed states mimicking keyboard"""
-        return {
-            'UP': self.btn_up.is_pressed,
-            'DOWN': self.btn_down.is_pressed,
-            'LEFT': self.btn_left.is_pressed,
-            'RIGHT': self.btn_right.is_pressed,
-            'W': self.btn_w.is_pressed,
-            'S': self.btn_s.is_pressed
-        }
-
-# --- Game Class ---
 
 class PhysicsGame:
     def __init__(self):
+        Sounds.prepare()
         pygame.init()
-        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
-        pygame.display.set_caption("Gravity Puzzle - Enhanced")
-        self.clock = pygame.time.Clock()
-        self.font = pygame.font.SysFont("Arial", 18)
-        self.big_font = pygame.font.SysFont("Arial", 36, bold=True)
-        self.title_font = pygame.font.SysFont("Arial", 48, bold=True)
-        
-        # Load Levels
-        self.load_levels_from_disk()
-        
-        # Load save data
-        self.load_save_data()
-        
-        # Game state
-        self.state = "MAIN_MENU" 
-        self.current_level_index = 0
-        self.particles = []
-        self.trail_counter = 0
-        self.death_animation = False
-        self.death_timer = 0
-        self.lives = 3
-        self.level_time = 0
-        self.paused = False
-        
-        # Multi-ball support
-        self.balls = [] # List of dicts: {'body': b, 'shape': s}
-        
-        # Systems
-        self.touch_ui = TouchInterface()
-        self.create_menu_buttons()
-        
-        # Editor State Variables
-        self.editor_reset()
-        
-        self.running = True
-
-    def load_levels_from_disk(self):
         try:
-            with open('levels.json', 'r') as f:
-                self.levels_data = json.load(f)
-        except FileNotFoundError:
-            self.levels_data = [] # Should handle gracefully
-            print("levels.json not found.")
+            self.screen = pygame.display.set_mode((W, H), pygame.SCALED | pygame.RESIZABLE)
+        except pygame.error:
+            self.screen = pygame.display.set_mode((W, H))
+        pygame.display.set_caption("Gravity Puzzle")
+        self.clock = pygame.time.Clock()
+        self.fonts = {}
+        self.levels = self.read_json(LEVEL_FILE, [])
+        self.load_save_data()
+        self.sounds = Sounds()
+        self.sounds.muted = self.save_data.get("muted", False)
+        self.ghosts = self.read_json(GHOST_FILE, {})
+        self.page = 0
+        self.field_bg = self.make_gradient(FIELD.size, FIELD_TOP, FIELD_BOTTOM)
+        self.field = pygame.Surface(FIELD.size)
+        rng = random.Random(7)
+        self.motes = [[rng.uniform(0, 800), rng.uniform(0, 600), rng.uniform(0.5, 1.3)]
+                      for _ in range(70)]
+        self.hot = []          # clickable areas drawn this frame: (rect, action)
+        self.held = None       # "thicker" / "thinner" while an air button is held
+        self.stick_held = False
+        self.key_settle = 0
+        self.state = "MENU"
+        self.running = True
+        self.frame = 0
+        self.message = ""
+        self.message_timer = 0
+        self.editor_reset()
+        self.demo_reset()
 
-    def create_menu_buttons(self):
-        """Create buttons for different menus"""
-        cx = WIDTH // 2
-        # Main Menu
-        self.main_menu_buttons = [
-            Button(cx - 100, 200, 200, 50, "Play", (50, 100, 200), (70, 120, 220)),
-            Button(cx - 100, 260, 200, 50, "Level Select", (50, 150, 100), (70, 170, 120)),
-            Button(cx - 100, 320, 200, 50, "Level Editor", (200, 100, 50), (220, 120, 70)), # NEW
-            Button(cx - 100, 380, 200, 50, "Statistics", (150, 50, 150), (170, 70, 170)),
-            Button(cx - 100, 440, 200, 50, "Quit", (200, 50, 50), (220, 70, 70)),
-        ]
-        
-        # Pause Menu
-        self.pause_menu_buttons = [
-            Button(cx - 100, 200, 200, 50, "Resume", (50, 200, 50), (70, 220, 70)),
-            Button(cx - 100, 270, 200, 50, "Restart", (200, 150, 50), (220, 170, 70)),
-            Button(cx - 100, 340, 200, 50, "Main Menu", (100, 100, 200), (120, 120, 220)),
-        ]
-        self.main_menu_button = [
-            Button(WIDTH-90, 10, 80, 40, "Main Menu", (150, 50, 50), (200, 80, 80))
-        ]
-        # Editor Buttons
-        self.editor_buttons = [
-            Button(10, 10, 80, 40, "Wall", (100, 100, 100), (150, 150, 150)),
-            Button(100, 10, 80, 40, "Hazard", (150, 50, 50), (200, 80, 80)),
-            Button(190, 10, 80, 40, "Start", (50, 50, 150), (80, 80, 200)),
-            Button(280, 10, 80, 40, "Goal", (50, 150, 50), (80, 200, 80)),
-            Button(WIDTH-180, 10, 80, 40, "Save", (50, 150, 150), (80, 200, 200)),
-            Button(WIDTH-90, 10, 80, 40, "Exit", (150, 50, 50), (200, 80, 80)),
-            Button(WIDTH-180, 60, 80, 40, "Load Custom", (100, 100, 150), (130, 130, 200)),
-            Button(WIDTH-90, 60, 80, 40, "Clear", (100, 100, 100), (130, 130, 130))
-        ]
+    # --- Files ---------------------------------------------------------------
+    @staticmethod
+    def read_json(path, default):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
 
     def load_save_data(self):
-        if os.path.exists(SAVE_FILE):
-            with open(SAVE_FILE, 'r') as f:
-                self.save_data = json.load(f)
-        else:
-            self.save_data = {"unlocked_levels": 1, "level_scores": {}, "total_time": 0, "total_deaths": 0}
-            self.save_game()
-    
+        blank = {"version": SAVE_VERSION, "unlocked_levels": 1, "level_scores": {},
+                 "level_stars": {}, "total_time": 0, "total_deaths": 0,
+                 "muted": False, "ghost_on": True}
+        data = self.read_json(SAVE_FILE, None)
+        if data is None:
+            self.save_data = blank
+            return
+        if data.get("version") != SAVE_VERSION:
+            # Redesigned levels start fresh; other scores move to the new scale.
+            data["level_scores"] = {
+                k: max(100, 10000 - (10000 - v) // 5)
+                for k, v in data.get("level_scores", {}).items()
+                if int(k) not in REDESIGNED and v > 0}
+            data["version"] = SAVE_VERSION
+        self.save_data = {**blank, **data}
+
     def save_game(self):
-        with open(SAVE_FILE, 'w') as f:
-            json.dump(self.save_data, f, indent=2)
+        try:
+            with open(SAVE_FILE, "w") as f:
+                json.dump(self.save_data, f, indent=2)
+        except OSError:
+            self.toast("Couldn't save progress")
 
-    def load_level(self, index, custom_data=None):
-        """Loads a level. If custom_data is provided, uses that instead of index."""
-        if index >= len(self.levels_data):
-            self.state = "STATS"
+    # --- Level lifecycle -----------------------------------------------------
+    def load_level(self, index, custom=None):
+        """Start a fresh attempt: full lives, zero time."""
+        if custom is None and not 0 <= index < len(self.levels):
+            self.state = "SELECT"
             return
-
-        if custom_data:
-            data = custom_data
-            self.current_level_index = -1 # Indicator for custom level
-        elif index < len(self.levels_data):
-            data = self.levels_data[index]
-            self.current_level_index = index
-        else:
-            self.state = "STATS"
-            return
-
-        # Reset State
-        self.particles = []
-        self.death_animation = False
-        self.death_timer = 0
-        self.lives = data.get('lives', 3)
+        self.level = custom if custom is not None else self.levels[index]
+        self.level_index = -1 if custom is not None else index
+        self.lives = self.level.get("lives", 3)
         self.level_time = 0
-        self.balls = [] # Clear old balls
+        self.changes = 0
+        self.deaths_here = 0
+        self.spawn()
 
-        # Physics Setup
-        self.space = pymunk.Space()
-        self.draw_options = pymunk.pygame_util.DrawOptions(self.screen)
-        self.space.gravity = tuple(data['gravity_start'])
-        self.space.damping = data['damping_start']
-        
-        # Objects
-        self.goal_rect = pygame.Rect(data['goal_rect'])
-        self.create_boundary()
-        
-        for w in data['walls']:
-            self.create_block(w[0], w[1], w[2], w[3])
-
-        self.hazard_rects = []
-        if 'hazards' in data:
-            for h in data['hazards']:
-                self.hazard_rects.append(pygame.Rect(h[0], h[1], h[2], h[3]))
-
-        # Multi-Ball Spawning Logic
-        start_pos = data['start_pos']
-        # Check if it's a list of lists (Multiple balls) or just [x, y]
-        if isinstance(start_pos[0], list):
-            for pos in start_pos:
-                self.create_ball(pos[0], pos[1])
-        else:
-            self.create_ball(start_pos[0], start_pos[1])
-        
+    def spawn(self):
+        """Put the ball back at the start. Lives and time carry over."""
+        data = self.level
+        self.world = World(data)
+        self.space = self.world.space
+        gx, gy = data["gravity_start"]
+        self.gravity_angle = math.atan2(gy, gx) if gx or gy else None
+        self.gesture_from = self.gravity_angle
+        self.gesture_counted = False
+        self.stick_held = False
+        self.key_settle = 0
+        self.walls = [pygame.Rect(w) for w in data["walls"]]
+        self.hazards = [pygame.Rect(h) for h in data.get("hazards", [])]
+        self.balls = self.world.balls
+        self.run = []          # this run's path, kept as the ghost if it is the fastest
+        self.run_frames = 0
+        self.trails = [[] for _ in self.balls]
+        self.particles = []
+        self.ready = True      # frozen until the player releases the ball
+        self.death_timer = 0
+        self.held = None
         self.state = "PLAYING"
 
-    def create_boundary(self):
-        walls = [(0, 0, WIDTH, 10), (0, HEIGHT-10, WIDTH, 10), (0, 0, 10, HEIGHT), (WIDTH-10, 0, 10, HEIGHT)]
-        for x, y, w, h in walls:
-            self.create_block(x, y, w, h)
+    def set_gravity(self, name):
+        dx, dy = ARROWS[name]
+        self.aim(math.atan2(dy, dx))
 
-    def create_block(self, x, y, w, h):
-        center_x, center_y = x + w / 2, y + h / 2
-        body = pymunk.Body(body_type=pymunk.Body.STATIC)
-        body.position = (center_x, center_y)
-        shape = pymunk.Poly.create_box(body, (w, h))
-        shape.elasticity, shape.friction = 0.8, 0.5
-        shape.color = (150, 150, 150, 255)
-        self.space.add(body, shape)
+    def aim(self, angle, new_gesture=True):
+        """Point gravity at any angle (radians, 0 is right, clockwise on screen).
 
-    def create_ball(self, x, y):
-        mass, radius = 10, BALL_RADIUS
-        inertia = pymunk.moment_for_circle(mass, 0, radius)
-        body = pymunk.Body(mass, inertia)
-        body.position = x, y
-        shape = pymunk.Circle(body, radius)
-        shape.elasticity, shape.friction = 0.8, 0.5
-        shape.color = (255, 50, 50, 255)
-        self.space.add(body, shape)
-        self.balls.append({'body': body, 'shape': shape})
-
-    # --- Particle Effects ---
-    def create_trail_particle(self, body):
-        bx, by = body.position
-        vx, vy = body.velocity
-        damping = self.space.damping
-        color = (int(255*(1-damping)), 100, int(255*damping))
-        p = Particle(bx + random.uniform(-3,3), by + random.uniform(-3,3), 
-                     vx*0.3 + random.uniform(-1,1), vy*0.3 + random.uniform(-1,1), color, 20)
-        self.particles.append(p)
-
-    def create_explosion(self, x, y):
-        for _ in range(20):
-            angle = random.uniform(0, 6.28)
-            speed = random.uniform(2, 8)
-            p = Particle(x, y, math.cos(angle)*speed, math.sin(angle)*speed, (255, 100, 0), 40)
-            self.particles.append(p)
-
-    # --- Game Logic ---
-    def check_hazards(self):
-        if self.death_animation: return
-        
-        hit = False
-        for ball in self.balls[:]:
-            bx, by = ball['body'].position
-            ball_rect = pygame.Rect(bx - BALL_RADIUS, by - BALL_RADIUS, BALL_RADIUS*2, BALL_RADIUS*2)
-            
-            for hazard in self.hazard_rects:
-                if ball_rect.colliderect(hazard):
-                    hit = True
-                    self.create_explosion(bx, by)
-                    self.space.remove(ball['body'], ball['shape'])
-                    self.balls.remove(ball)
-                    break 
-        
-        if hit:
-            self.lives -= 1
-            self.save_data["total_deaths"] += 1
-            # If any ball dies, reset logic
-            self.death_animation = True
-            self.death_timer = 90 if self.lives <= 0 else 30
-
-    def check_win(self):
-        if self.death_animation or not self.balls: return
-
-        all_in_goal = True
-        for ball in self.balls:
-            bx, by = ball['body'].position
-            if not self.goal_rect.collidepoint(bx, by):
-                all_in_goal = False
-                break
-        
-        if all_in_goal:
-            # Win!
-            score = max(0, 10000 - self.level_time * 10)
-            if self.current_level_index != -1: # Don't save stats for custom levels
-                lvl_id = str(self.levels_data[self.current_level_index]['level_id'])
-                if lvl_id not in self.save_data["level_scores"] or score > self.save_data["level_scores"][lvl_id]:
-                    self.save_data["level_scores"][lvl_id] = score
-                if self.current_level_index + 1 > self.save_data["unlocked_levels"]:
-                    self.save_data["unlocked_levels"] = self.current_level_index + 1
-                self.save_data["total_time"] += self.level_time / FPS
-                self.save_game()
-                self.current_level_index += 1
-                print('WIN')
-                self.load_level(self.current_level_index)
-            else:
-                # Custom level win -> just go to menu
-                self.state = "MAIN_MENU"
-
-    # --- Input Handling ---
-    def handle_playing_input(self):
-        keys = pygame.key.get_pressed()
-        touch_state = self.touch_ui.get_input_state()
-        
-        if not self.paused and not self.death_animation:
-            force = 900
-            if keys[pygame.K_UP] or touch_state['UP']:    self.space.gravity = (0, -force)
-            elif keys[pygame.K_DOWN] or touch_state['DOWN']:  self.space.gravity = (0, force)
-            elif keys[pygame.K_LEFT] or touch_state['LEFT']:  self.space.gravity = (-force, 0)
-            elif keys[pygame.K_RIGHT] or touch_state['RIGHT']: self.space.gravity = (force, 0)
-            
-            if keys[pygame.K_w] or touch_state['W']: self.space.damping = min(1.0, self.space.damping + 0.01)
-            if keys[pygame.K_s] or touch_state['S']: self.space.damping = max(0.1, self.space.damping - 0.01)
-
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT: self.running = False
-            
-            # Handle Touch UI events
-            ui_action = self.touch_ui.handle_event(event)
-            if ui_action == "PAUSE": self.paused = not self.paused
-
-            if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_r: 
-                    if self.current_level_index == -1: self.load_level(-1, self.loaded_custom_data)
-                    else: self.load_level(self.current_level_index)
-                elif event.key == pygame.K_ESCAPE: self.paused = not self.paused
-            
-            if self.paused:
-                for button in self.pause_menu_buttons:
-                    if button.handle_event(event):
-                        if button.text == "Resume": self.paused = False
-                        elif button.text == "Restart": 
-                            self.paused = False
-                            if self.current_level_index == -1: self.load_level(-1, self.loaded_custom_data)
-                            else: self.load_level(self.current_level_index)
-                        elif button.text == "Main Menu": 
-                            self.state = "MAIN_MENU"
-                            self.paused = False
-
-    # --- Editor Logic ---
-    def editor_reset(self):
-        self.editor_walls = []
-        self.editor_hazards = []
-        self.editor_start = [100, 100]
-        self.editor_goal = [600, 400, 80, 80]
-        self.editor_tool = "Wall" # Wall, Hazard, Start, Goal
-        self.drag_start = None
-        self.loaded_custom_data = None # Stores data for "Play Custom"
-
-    def handle_editor_input(self):
-        mouse_pos = pygame.mouse.get_pos()
-        # Snap to grid
-        grid_size = 10
-        snapped_pos = (round(mouse_pos[0]/grid_size)*grid_size, round(mouse_pos[1]/grid_size)*grid_size)
-        
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT: self.running = False
-            
-            # Handle Toolbar
-            if event.type == pygame.MOUSEBUTTONDOWN and mouse_pos[1] < 60: # UI Area
-                for btn in self.editor_buttons:
-                    if btn.handle_event(event):
-                        if btn.text in ["Wall", "Hazard", "Start", "Goal"]:
-                            self.editor_tool = btn.text
-                        elif btn.text == "Exit": self.state = "MAIN_MENU"
-                        elif btn.text == "Clear": self.editor_reset()
-                        elif btn.text == "Save": self.save_custom_level()
-                        elif btn.text == "Load Custom": self.load_custom_level()
-                continue
-            
-            # Handle Drawing
-            if event.type == pygame.MOUSEBUTTONDOWN and mouse_pos[1] > 60:
-                if self.editor_tool == "Start":
-                    self.editor_start = list(snapped_pos)
-                else:
-                    self.drag_start = snapped_pos
-
-            elif event.type == pygame.MOUSEBUTTONUP and self.drag_start:
-                x = min(self.drag_start[0], snapped_pos[0])
-                y = min(self.drag_start[1], snapped_pos[1])
-                w = abs(self.drag_start[0] - snapped_pos[0])
-                h = abs(self.drag_start[1] - snapped_pos[1])
-                
-                if w > 0 and h > 0:
-                    rect = [x, y, w, h]
-                    if self.editor_tool == "Wall": self.editor_walls.append(rect)
-                    elif self.editor_tool == "Hazard": self.editor_hazards.append(rect)
-                    elif self.editor_tool == "Goal": self.editor_goal = rect
-                
-                self.drag_start = None
-
-    def save_custom_level(self):
-        level_data = {
-            "level_id": 999,
-            "name": "Custom Level",
-            "difficulty": "custom",
-            "lives": 3,
-            "start_pos": self.editor_start,
-            "gravity_start": [0, 900],
-            "damping_start": 0.9,
-            "goal_rect": self.editor_goal,
-            "walls": self.editor_walls,
-            "hazards": self.editor_hazards
-        }
-        with open(CUSTOM_LEVEL_FILE, 'w') as f:
-            json.dump(level_data, f)
-        print("Level Saved!")
-
-    def load_custom_level(self):
-        if os.path.exists(CUSTOM_LEVEL_FILE):
-            with open(CUSTOM_LEVEL_FILE, 'r') as f:
-                self.loaded_custom_data = json.load(f)
-            self.load_level(-1, self.loaded_custom_data)
-
-    def draw_editor(self):
-        self.screen.fill((30, 30, 40))
-        
-        # Grid
-        for x in range(0, WIDTH, 50): pygame.draw.line(self.screen, (40,40,50), (x,0), (x,HEIGHT))
-        for y in range(0, HEIGHT, 50): pygame.draw.line(self.screen, (40,40,50), (0,y), (WIDTH,y))
-
-        # Objects
-        for w in self.editor_walls: pygame.draw.rect(self.screen, (150, 150, 150), w)
-        for h in self.editor_hazards: pygame.draw.rect(self.screen, (150, 50, 50), h)
-        pygame.draw.rect(self.screen, (50, 150, 50), self.editor_goal)
-        pygame.draw.circle(self.screen, (50, 50, 200), self.editor_start, 15)
-
-        # Drag Preview
-        if self.drag_start:
-            mp = pygame.mouse.get_pos()
-            gp = (round(mp[0]/10)*10, round(mp[1]/10)*10)
-            x = min(self.drag_start[0], gp[0])
-            y = min(self.drag_start[1], gp[1])
-            w = abs(self.drag_start[0] - gp[0])
-            h = abs(self.drag_start[1] - gp[1])
-            color = (255,255,255)
-            if self.editor_tool == "Hazard": color = (255, 100, 100)
-            elif self.editor_tool == "Goal": color = (100, 255, 100)
-            pygame.draw.rect(self.screen, color, (x,y,w,h), 2)
-
-        # UI Bar
-        pygame.draw.rect(self.screen, (20,20,30), (0,0,WIDTH,60))
-        for btn in self.editor_buttons:
-            # Highlight selected tool
-            if btn.text == self.editor_tool:
-                pygame.draw.rect(self.screen, (255,255,0), btn.rect, 3)
-            btn.draw(self.screen, self.font)
-
-    # --- Main Loop Integration ---
-
-    def update(self):
-        if self.state == "PLAYING":
-            if self.paused: return
-            
-            if self.death_animation:
-                self.death_timer -= 1
-                if self.death_timer <= 0:
-                    if self.lives <= 0:
-                        self.state = "MAIN_MENU"
-                    else:
-                        # Respawn
-                        if self.current_level_index == -1:
-                            self.load_level(-1, self.loaded_custom_data)
-                        else:
-                            self.load_level(self.current_level_index)
-            else:
-                self.space.step(1/60.0)
-                self.level_time += 1
-                self.check_hazards()
-                self.check_win()
-                
-                self.trail_counter += 1
-                if self.trail_counter >= 3:
-                    for ball in self.balls:
-                        self.create_trail_particle(ball['body'])
-                    self.trail_counter = 0
-            
-            for particle in self.particles[:]:
-                particle.update()
-                if not particle.is_alive():
-                    self.particles.remove(particle)
-
-    def draw_playing(self):
-        self.screen.fill((20, 20, 30))
-        
-        # Visuals
-        pulse = abs(math.sin(pygame.time.get_ticks() / 200))
-        hazard_color = (int(150 + 105 * pulse), 0, 0)
-        for h in self.hazard_rects:
-            pygame.draw.rect(self.screen, hazard_color, h)
-            # Simple spikes
-            for i in range(0, h.width, 10):
-                pygame.draw.line(self.screen, (100,0,0), (h.left+i, h.top), (h.left+i+5, h.top-5))
-                pygame.draw.line(self.screen, (100,0,0), (h.left+i+5, h.top-5), (h.left+i+10, h.top))
-        
-        pygame.draw.rect(self.screen, (0, int(150 + 105 * abs(math.sin(pygame.time.get_ticks()/300))), 0), self.goal_rect)
-        
-        for p in self.particles: p.draw(self.screen)
-        if not self.death_animation: self.space.debug_draw(self.draw_options)
-        
-        # HUD
-        if self.current_level_index >= len(self.levels_data):
-            self.state = "STATS"
+        One touch, drag or key press counts as one gravity change. A drag that
+        swings more than 100 degrees past its last count counts again.
+        """
+        if self.state != "PLAYING" or self.death_timer:
             return
-        if self.current_level_index != -1:
-            lvl_data = self.levels_data[self.current_level_index]
-            name = lvl_data['name']
-            lid = lvl_data['level_id']
+        quarter = math.pi / 2
+        nearest = round(angle / quarter) * quarter
+        if angle_gap(angle, nearest) <= SNAP:
+            angle = nearest
+        before = self.changes
+        if new_gesture:
+            self.gesture_from = self.gravity_angle
+            self.gesture_counted = False
+        limit = math.radians(100 if self.gesture_counted else 20)
+        if self.gesture_from is None or angle_gap(angle, self.gesture_from) >= limit:
+            self.changes += 1
+            self.gesture_from = angle
+            self.gesture_counted = True
+        if self.changes > before:
+            self.sounds.gravity(angle)
+        self.space.gravity = (round(math.cos(angle) * GRAVITY, 6),
+                              round(math.sin(angle) * GRAVITY, 6))
+        self.gravity_angle = angle
+        self.ready = False
+
+    def aim_stick(self, pos, new_gesture):
+        dx, dy = pos[0] - STICK_CENTER[0], pos[1] - STICK_CENTER[1]
+        if math.hypot(dx, dy) >= STICK_DEAD:
+            self.aim(math.atan2(dy, dx), new_gesture)
+
+    def held_arrows(self):
+        keys = pygame.key.get_pressed()
+        x = keys[pygame.K_RIGHT] - keys[pygame.K_LEFT]
+        y = keys[pygame.K_DOWN] - keys[pygame.K_UP]
+        return x, y
+
+    def press_arrow(self, name):
+        """Two arrows held together give a diagonal."""
+        x, y = self.held_arrows()
+        dx, dy = ARROWS[name]
+        joined = (x and not dx) or (y and not dy)
+        self.key_settle = 0
+        self.aim(math.atan2(dy or y, dx or x), new_gesture=not joined)
+
+    def release(self):
+        if self.state == "PLAYING" and not self.death_timer:
+            self.ready = False
+
+    def change_air(self, amount):
+        air = damping_to_air(self.space.damping) + amount
+        self.space.damping = air_to_damping(min(1.0, max(0.0, air)))
+
+    def tick(self):
+        """Advance one frame of play."""
+        for p in self.particles[:]:
+            p.update()
+            if p.life <= 0:
+                self.particles.remove(p)
+        if self.death_timer:
+            self.death_timer -= 1
+            if not self.death_timer:
+                if self.lives > 0:
+                    self.spawn()
+                else:
+                    self.state = "LOST"
+            return
+        if self.ready:
+            return
+        events = self.world.step()
+        self.level_time += 1
+        self.run_frames += 1
+        if self.run_frames % 2 == 0:
+            self.run.append([[round(x), round(y)] for x, y in (b.position for b in self.balls)])
+        for body, trail in zip(self.balls, self.trails):
+            trail.append(tuple(body.position))
+            del trail[:-18]
+        for event in ("dead", "won", "dock", "switch"):
+            if event in events:
+                if event == "dead":
+                    self.die()
+                else:
+                    self.sounds.play("goal" if event == "won" else event)
+                    if event == "won":
+                        self.win()
+                    break
+
+    def die(self):
+        self.sounds.play("death")
+        for i in self.world.active():
+            x, y = self.balls[i].position
+            for _ in range(28):
+                a, s = random.uniform(0, math.tau), random.uniform(2, 8)
+                self.particles.append(Particle(x, y, math.cos(a) * s, math.sin(a) * s,
+                                               random.choice((BALL_COLORS[i], CORAL)), 40, 6))
+        self.lives -= 1
+        self.deaths_here += 1
+        self.death_timer = 45
+        self.save_data["total_deaths"] += 1
+        self.save_game()
+
+    def win(self):
+        score = max(100, 10000 - self.level_time * 2)
+        par = self.level.get("par")
+        stars = 1 + (self.deaths_here == 0) + (par is None or self.changes <= par)
+        self.result = {"score": score, "stars": stars, "best": False}
+        if self.level_index >= 0:
+            key = str(self.level["level_id"])
+            save = self.save_data
+            if score > save["level_scores"].get(key, 0):
+                save["level_scores"][key] = score
+                self.result["best"] = True
+            save["level_stars"][key] = max(stars, save["level_stars"].get(key, 0))
+            if self.level_index < CAMPAIGN:
+                unlock = min(CAMPAIGN, self.level_index + 2)
+                save["unlocked_levels"] = max(save["unlocked_levels"], unlock)
+            self.keep_ghost(key)
+            save["total_time"] += self.level_time / FPS
+            self.save_game()
+        self.state = "WON"
+
+    @staticmethod
+    def layout_id(level):
+        """Changes whenever the level does, so old ghosts are not replayed on new walls."""
+        keys = ("start_pos", "gravity_start", "damping_start", "goal_rect", "goals",
+                "together", "walls", "hazards", "switches", "zones")
+        text = json.dumps([level.get(k) for k in keys])
+        return hashlib.md5(text.encode()).hexdigest()[:10]
+
+    def ghost(self):
+        if self.level_index < 0:
+            return None
+        ghost = self.ghosts.get(str(self.level["level_id"]))
+        if ghost and ghost["layout"] == self.layout_id(self.level):
+            return ghost
+        return None
+
+    def keep_ghost(self, key):
+        old = self.ghost()
+        if old and old["frames"] <= self.run_frames:
+            return
+        self.ghosts[key] = {"layout": self.layout_id(self.level),
+                            "frames": self.run_frames, "path": self.run}
+        try:
+            with open(GHOST_FILE, "w") as f:
+                json.dump(self.ghosts, f, separators=(",", ":"))
+        except OSError:
+            self.toast("Couldn't save the ghost run")
+
+    def toggle(self, key):
+        """Flip a saved on/off setting."""
+        self.save_data[key] = not self.save_data.get(key, False)
+        self.sounds.muted = self.save_data.get("muted", False)
+        self.save_game()
+
+    def is_open(self, index):
+        return index >= CAMPAIGN or index < self.save_data["unlocked_levels"]
+
+    def restart(self):
+        custom = self.level if self.level_index == -1 else None
+        self.load_level(self.level_index, custom)
+
+    def next_level(self):
+        if 0 <= self.level_index < len(self.levels) - 1:
+            self.load_level(self.level_index + 1)
         else:
-            name = "Custom Level"
-            lid = "?"
-            
-        ui_text = f"Level {lid}: {name} | Time: {self.level_time//FPS}s | Lives: {self.lives}"
-        self.screen.blit(self.font.render(ui_text, True, (255, 255, 255)), (20, 20))
-        
-        # Draw Touch Controls
-        self.touch_ui.draw(self.screen, self.font)
+            self.go("SELECT")
 
-        # Pause/Death Overlay
-        if self.death_animation:
-            txt = "GAME OVER" if self.lives <= 0 else f"RESPAWNING... ({self.lives})"
-            color = (255, 50, 50) if self.lives <= 0 else (255, 150, 50)
-            surf = self.big_font.render(txt, True, color)
-            self.screen.blit(surf, surf.get_rect(center=(WIDTH//2, HEIGHT//2)))
+    def go(self, state):
+        self.state = state
+        self.held = None
+        self.stick_held = False
 
-        if self.paused:
-            overlay = pygame.Surface((WIDTH, HEIGHT))
-            overlay.set_alpha(128)
-            overlay.fill((0, 0, 0))
-            self.screen.blit(overlay, (0, 0))
-            self.screen.blit(self.big_font.render("PAUSED", True, (255,255,255)), (WIDTH//2 - 60, 120))
-            for b in self.pause_menu_buttons: b.draw(self.screen, self.font)
+    def toast(self, text):
+        self.message, self.message_timer = text, 120
 
-    # --- State Management ---
-    def handle_menu_input(self):
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT: self.running = False
-            for btn in self.main_menu_buttons:
-                if btn.handle_event(event):
-                    if btn.text == "Play": self.load_level(0)
-                    elif btn.text == "Level Select": self.state = "LEVEL_SELECT"
-                    elif btn.text == "Level Editor": self.state = "EDITOR"
-                    elif btn.text == "Statistics": self.state = "STATS"
-                    elif btn.text == "Quit": self.running = False
+    def continue_index(self):
+        return min(self.save_data["unlocked_levels"], CAMPAIGN, len(self.levels)) - 1
 
-    def handle_level_select_input(self):
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT: self.running = False
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE: self.state = "MAIN_MENU"
-            if event.type == pygame.MOUSEBUTTONDOWN:
-                mp = pygame.mouse.get_pos()
-                for i in range(len(self.levels_data)):
-                    if i < self.save_data["unlocked_levels"]:
-                        row, col = i // 4, i % 4
-                        rect = pygame.Rect(100 + col * 150, 150 + row * 100, 120, 80)
-                        if rect.collidepoint(mp): self.load_level(i)
+    # --- Drawing helpers -----------------------------------------------------
+    def font(self, size, weight="Regular"):
+        key = (size, weight)
+        if key not in self.fonts:
+            path = os.path.join(HERE, "assets", f"Poppins-{weight}.ttf")
+            if os.path.exists(path):
+                self.fonts[key] = pygame.font.Font(path, size)
+            else:
+                self.fonts[key] = pygame.font.Font(None, int(size * 1.35))
+        return self.fonts[key]
 
-            for btn in self.main_menu_button:
-                            if btn.handle_event(event):
-                                if btn.text == "Main Menu":
-                                    self.state = "MAIN_MENU"
+    def text(self, value, size, color=TEXT, weight="Regular", surface=None, **where):
+        surf = self.font(size, weight).render(str(value), True, color)
+        rect = surf.get_rect(**where)
+        (surface or self.screen).blit(surf, rect)
+        return rect
 
-    def draw_main_menu(self):
-        self.screen.fill((20, 20, 30))
-        t = self.title_font.render("GRAVITY PUZZLE", True, (100, 200, 255))
-        self.screen.blit(t, t.get_rect(center=(WIDTH//2, 100)))
-        for b in self.main_menu_buttons: b.draw(self.screen, self.font)
+    @staticmethod
+    def make_gradient(size, top, bottom):
+        surf = pygame.Surface(size)
+        for y in range(size[1]):
+            pygame.draw.line(surf, mix(top, bottom, y / size[1]), (0, y), (size[0], y))
+        return surf
 
-    def draw_level_select(self):
-        self.screen.fill((20, 20, 30))
-        self.screen.blit(self.big_font.render("SELECT LEVEL", True, (255,255,255)), (WIDTH//2-100, 50))
-        for i, lvl in enumerate(self.levels_data):
-            row, col = i // 4, i % 4
-            x, y = 100 + col * 150, 150 + row * 100
-            unlocked = i < self.save_data["unlocked_levels"]
-            colr = (50, 200, 50) if unlocked else (50, 50, 50)
-            pygame.draw.rect(self.screen, colr, (x, y, 120, 80), border_radius=10)
-            if unlocked:
-                self.screen.blit(self.font.render(str(lvl['level_id']), True, (255,255,255)), (x+10, y+10))
+    def button(self, rect, label, action, primary=False, active=False, size=18):
+        rect = pygame.Rect(rect)
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        if primary or active:
+            face, ink = (mix(AMBER, TEXT, 0.25) if hover else AMBER), INK
+        else:
+            face, ink = (PANEL_HI if hover else PANEL), TEXT
+        pygame.draw.rect(self.screen, mix(face, (0, 0, 0), 0.35), rect.move(0, 4), border_radius=14)
+        pygame.draw.rect(self.screen, face, rect, border_radius=14)
+        if label:
+            self.text(label, size, ink, "Medium", center=rect.center)
+        self.hot.append((rect, action))
+        return ink
 
-        for btn in self.main_menu_button:
-            btn.draw(self.screen, self.font)
+    def arrow(self, center, direction, color, size=12):
+        cx, cy = center
+        dx, dy = ARROWS[direction]
+        tip = (cx + dx * size, cy + dy * size)
+        left = (cx - dx * size * 0.6 - dy * size, cy - dy * size * 0.6 + dx * size)
+        right = (cx - dx * size * 0.6 + dy * size, cy - dy * size * 0.6 - dx * size)
+        pygame.draw.polygon(self.screen, color, (tip, left, right))
+
+    def star(self, center, radius, filled, surface=None):
+        cx, cy = center
+        pts = []
+        for i in range(10):
+            a = -math.pi / 2 + i * math.pi / 5
+            r = radius if i % 2 == 0 else radius * 0.48
+            pts.append((cx + math.cos(a) * r, cy + math.sin(a) * r))
+        pygame.draw.polygon(surface or self.screen, AMBER if filled else PANEL_HI, pts)
+
+    def draw_ball(self, surface, pos, radius=BALL_RADIUS, color=AMBER):
+        x, y = int(pos[0]), int(pos[1])
+        pygame.draw.circle(surface, mix(color, (70, 30, 60), 0.45), (x, y), radius)
+        pygame.draw.circle(surface, color, (x - 1, y - 1), radius - 2)
+        pygame.draw.circle(surface, mix(color, (255, 255, 255), 0.65), (x - radius // 3, y - radius // 3),
+                           max(2, radius // 4))
+
+    def draw_motes(self, surface, gravity, air):
+        """Dust in the air shows the current laws: it falls with gravity, slows in thick air."""
+        gx, gy = gravity
+        length = math.hypot(gx, gy)
+        ux, uy = (gx / length, gy / length) if length else (0, 0)
+        speed = 3.2 - 2.7 * air
+        color = mix(FIELD_TOP, MUTED, 0.3 + 0.35 * air)
+        for m in self.motes:
+            m[0] = (m[0] + (ux * speed or math.sin(self.frame / 90 + m[1]) * 0.15) * m[2]) % 800
+            m[1] = (m[1] + (uy * speed or math.cos(self.frame / 90 + m[0]) * 0.15) * m[2]) % 600
+            tail = 9 * (1 - air) * m[2]
+            if tail > 2 and length:
+                pygame.draw.line(surface, color, (m[0], m[1]), (m[0] - ux * tail, m[1] - uy * tail), 2)
+            else:
+                pygame.draw.circle(surface, color, (int(m[0]), int(m[1])), 1 + int(air * 1.5))
+
+    def draw_walls(self, surface, walls):
+        for r in walls:
+            pygame.draw.rect(surface, (22, 24, 62), r.move(4, 6), border_radius=6)
+        for r in walls:
+            pygame.draw.rect(surface, WALL_EDGE, r, border_radius=6)
+            pygame.draw.rect(surface, WALL, r.inflate(-4, -4), border_radius=4)
+
+    def draw_hazards(self, surface, hazards):
+        pulse = (math.sin(self.frame / 12) + 1) / 2
+        for r in hazards:
+            pygame.draw.rect(surface, mix(FIELD_BOTTOM, CORAL, 0.25 + 0.2 * pulse),
+                             r.inflate(6, 6), border_radius=5)
+            pygame.draw.rect(surface, mix(CORAL_DARK, CORAL, pulse), r)
+            old = surface.get_clip()
+            surface.set_clip(r.clip(old))
+            shift = (self.frame // 4) % 16
+            for x in range(r.left - r.height - 16, r.right, 16):
+                pygame.draw.line(surface, CORAL_DARK, (x + shift, r.bottom),
+                                 (x + shift + r.height, r.top), 5)
+            surface.set_clip(old)
+
+    def draw_goal(self, surface, r, color=MINT):
+        pygame.draw.rect(surface, mix(FIELD_TOP, color, 0.18), r, border_radius=12)
+        pygame.draw.rect(surface, color, r, 3, border_radius=12)
+        reach = min(r.width, r.height) / 2 - 6
+        for i in range(3):
+            t = (self.frame / 90 + i / 3) % 1
+            radius = int(reach * (1 - t))
+            if radius > 2:
+                pygame.draw.circle(surface, mix(FIELD_TOP, color, 0.3 + 0.7 * t), r.center, radius, 2)
+
+    def goal_list(self, level):
+        """(rect, color) pairs: matching colors when each ball has its own goal."""
+        if level.get("goals"):
+            return [(pygame.Rect(g), BALL_COLORS[i]) for i, g in enumerate(level["goals"])]
+        return [(pygame.Rect(level["goal_rect"]), MINT)]
+
+    def draw_zones(self, surface, zones):
+        for z in zones:
+            r = pygame.Rect(z)
+            pygame.draw.rect(surface, mix(FIELD_BOTTOM, (120, 90, 220), 0.45), r, border_radius=16)
+            pygame.draw.rect(surface, (170, 140, 255), r, 2, border_radius=16)
+            for i in range(r.w * r.h // 3500):
+                x = r.x + 8 + (i * 73) % max(1, r.w - 16)
+                y = r.y + 8 + (i * 131) % max(1, r.h - 16)
+                bob = math.sin(self.frame / 30 + i) * 4
+                pygame.draw.circle(surface, (196, 176, 255), (x, int(y + bob)), 2)
+            self.text("No gravity", 14, (196, 176, 255), "Medium", surface, center=r.center)
+
+    def draw_switches(self, surface, switches, opened):
+        colors = [(255, 160, 90), (120, 230, 140)]
+        for i, switch in enumerate(switches):
+            color = colors[i % 2]
+            door, plate = pygame.Rect(switch["door"]), pygame.Rect(switch["plate"])
+            if opened[i]:
+                pygame.draw.rect(surface, mix(FIELD_TOP, color, 0.5), door, 2, border_radius=5)
+            else:
+                pygame.draw.rect(surface, mix(color, FIELD_BOTTOM, 0.15), door, border_radius=5)
+                pygame.draw.rect(surface, color, door, 3, border_radius=5)
+            pygame.draw.rect(surface, mix(FIELD_TOP, color, 0.75 if opened[i] else 0.35),
+                             plate, border_radius=6)
+            pygame.draw.rect(surface, color, plate, 3, border_radius=6)
+            if switch.get("hold"):
+                pygame.draw.circle(surface, color, plate.center, min(plate.size) // 4, 2)
+
+    # --- Screens -------------------------------------------------------------
+    def demo_reset(self):
+        self.demo = [620.0, 350.0, 3.0, 0.0]
+        self.demo_dir = "down"
+
+    def draw_menu(self):
+        box = pygame.Rect(480, 150, 480, 440)
+        self.screen.blit(pygame.transform.smoothscale(self.field_bg, box.size), box)
+        # A ball in a box, with gravity turning every couple of seconds.
+        if self.frame % 110 == 0:
+            self.demo_dir = random.choice([d for d in ARROWS if d != self.demo_dir])
+        d = self.demo
+        gx, gy = ARROWS[self.demo_dir]
+        d[2] = (d[2] + gx * 0.35) * 0.992
+        d[3] = (d[3] + gy * 0.35) * 0.992
+        d[0] += d[2]
+        d[1] += d[3]
+        for axis, low, high in ((0, box.left + 24, box.right - 24), (1, box.top + 24, box.bottom - 24)):
+            if not low <= d[axis] <= high:
+                d[axis] = min(high, max(low, d[axis]))
+                d[axis + 2] *= -0.75
+        pygame.draw.rect(self.screen, WALL_EDGE, box, 4, border_radius=16)
+        self.arrow(box.center, self.demo_dir, mix(FIELD_TOP, TEXT, 0.18), 70)
+        self.draw_ball(self.screen, d[:2], 24)
+
+        self.text("Gravity", 72, TEXT, "Bold", topleft=(64, 110))
+        self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 188))
+        self.text("Don't move the ball. Change the world.", 17, MUTED, topleft=(68, 288))
+        next_up = self.continue_index()
+        self.button((68, 342, 300, 62), f"Play level {next_up + 1}",
+                    lambda: self.load_level(next_up), primary=True, size=22)
+        self.button((68, 424, 300, 50), "All levels", lambda: self.go("SELECT"))
+        self.button((68, 490, 300, 50), "Level editor", lambda: self.go("EDITOR"))
+        self.button((68, 556, 144, 50), "Stats", lambda: self.go("STATS"))
+        self.button((224, 556, 144, 50), "Quit", self.quit)
+
+    def quit(self):
+        self.running = False
+
+    def draw_thumbnail(self, level, rect):
+        pygame.draw.rect(self.screen, FIELD_BOTTOM, rect, border_radius=4)
+        sx, sy = rect.width / 800, rect.height / 600
+
+        def scaled(r):
+            return pygame.Rect(rect.x + r[0] * sx, rect.y + r[1] * sy,
+                               max(2, r[2] * sx), max(2, r[3] * sy))
+        for z in level.get("zones", []):
+            pygame.draw.rect(self.screen, (110, 88, 200), scaled(z))
+        for r in level["walls"]:
+            pygame.draw.rect(self.screen, WALL_EDGE, scaled(r))
+        for switch in level.get("switches", []):
+            pygame.draw.rect(self.screen, (255, 160, 90), scaled(switch["door"]))
+            pygame.draw.rect(self.screen, (255, 160, 90), scaled(switch["plate"]), 1)
+        for r in level.get("hazards", []):
+            pygame.draw.rect(self.screen, CORAL, scaled(r))
+        for r, color in self.goal_list(level):
+            pygame.draw.rect(self.screen, color, scaled(r))
+        for i, (x, y) in enumerate(as_balls(level["start_pos"])):
+            pygame.draw.circle(self.screen, BALL_COLORS[i],
+                               (rect.x + int(x * sx), rect.y + int(y * sy)), 3)
+
+    def draw_select(self):
+        self.text("Choose a level", 32, TEXT, "Bold", topleft=(40, 18))
+        self.button((872, 24, 112, 42), "Back", lambda: self.go("MENU"))
+        for page, label in enumerate(("Levels 1-20", "Teamwork 21+")):
+            self.button((420 + page * 180, 24, 168, 42), label,
+                        lambda p=page: setattr(self, "page", p), active=self.page == page, size=16)
+        mouse = pygame.mouse.get_pos()
+        first = self.page * CAMPAIGN
+        for i in range(first, min(first + CAMPAIGN, len(self.levels))):
+            level, slot = self.levels[i], i - first
+            card = pygame.Rect(40 + (slot % 4) * 240, 86 + (slot // 4) * 120, 224, 106)
+            open_ = self.is_open(i)
+            face = PANEL_HI if open_ and card.collidepoint(mouse) else PANEL
+            pygame.draw.rect(self.screen, face if open_ else mix(INK, PANEL, 0.45), card, border_radius=12)
+            tier = TIERS.get(level.get("difficulty"), MUTED)
+            pygame.draw.rect(self.screen, tier if open_ else mix(INK, tier, 0.35),
+                             (card.x, card.y + 14, 5, card.height - 28), border_radius=3)
+            self.text(i + 1, 26, TEXT if open_ else MUTED, "Bold",
+                      topleft=(card.x + 16, card.y + 8))
+            self.text(level["name"], 13, TEXT if open_ else MUTED, "Medium",
+                      topleft=(card.x + 16, card.y + 45))
+            if open_:
+                stars = self.save_data["level_stars"].get(str(level["level_id"]), 0)
+                for s in range(3):
+                    self.star((card.x + 25 + s * 22, card.y + 81), 9, s < stars)
+                self.draw_thumbnail(level, pygame.Rect(card.right - 92, card.y + 10, 82, 62))
+                self.hot.append((card, lambda i=i: self.load_level(i)))
+            else:
+                self.text("Locked", 12, MUTED, topleft=(card.x + 16, card.y + 70))
+            self.text(level.get("difficulty", "").capitalize(), 11, tier if open_ else MUTED,
+                      bottomright=(card.right - 10, card.bottom - 7))
 
     def draw_stats(self):
-        self.screen.fill((20, 20, 30))
-        # Simple stats render
-        self.screen.blit(self.big_font.render("STATS", True, (255,255,255)), (WIDTH//2-50, 50))
-        lines = [f"Deaths: {self.save_data['total_deaths']}", f"Unlocked: {self.save_data['unlocked_levels']}"]
-        for i, l in enumerate(lines):
-            self.screen.blit(self.font.render(l, True, (255,255,255)), (WIDTH//2-50, 150+i*40))
-        self.screen.blit(self.font.render("ESC to return", True, (150,150,150)), (WIDTH//2-50, HEIGHT-50))
-        for btn in self.main_menu_button:
-            btn.draw(self.screen, self.font)
-    def handle_stats_input(self):
+        self.text("Stats", 40, TEXT, "Bold", topleft=(64, 40))
+        self.button((872, 40, 112, 42), "Back", lambda: self.go("MENU"))
+        save = self.save_data
+        minutes, seconds = divmod(int(save["total_time"]), 60)
+        rows = [("Levels cleared", f"{len(save['level_scores'])} of {len(self.levels)}"),
+                ("Stars", f"{sum(save['level_stars'].values())} of {len(self.levels) * 3}"),
+                ("Time in cleared runs", f"{minutes}m {seconds:02d}s"),
+                ("Deaths", save["total_deaths"])]
+        for i, (label, value) in enumerate(rows):
+            y = 150 + i * 90
+            pygame.draw.rect(self.screen, PANEL, (64, y, 560, 72), border_radius=14)
+            self.text(label, 18, MUTED, midleft=(88, y + 36))
+            self.text(value, 28, TEXT, "Bold", midright=(600, y + 36))
+
+    def draw_field(self):
+        f = self.field
+        f.blit(self.field_bg, (0, 0))
+        self.draw_motes(f, self.space.gravity, damping_to_air(self.space.damping))
+        self.draw_zones(f, self.level.get("zones", []))
+        for rect, color in self.goal_list(self.level):
+            self.draw_goal(f, rect, color)
+        self.draw_walls(f, self.walls)
+        self.draw_switches(f, self.world.switches, self.world.open)
+        self.draw_hazards(f, self.hazards)
+        pygame.draw.rect(f, WALL_EDGE, (0, 0, 800, 600), 10)
+        ghost = self.ghost()
+        if ghost and not self.ready and self.save_data["ghost_on"]:
+            step = self.run_frames // 2
+            if step < len(ghost["path"]):
+                layer = pygame.Surface((800, 600), pygame.SRCALPHA)
+                for i, (x, y) in enumerate(ghost["path"][step]):
+                    pygame.draw.circle(layer, (*BALL_COLORS[i], 70), (x, y), BALL_RADIUS)
+                    pygame.draw.circle(layer, (*TEXT, 130), (x, y), BALL_RADIUS, 2)
+                f.blit(layer, (0, 0))
+        if not self.death_timer:
+            for i, (body, trail) in enumerate(zip(self.balls, self.trails)):
+                color = BALL_COLORS[i]
+                if self.world.docked[i]:
+                    self.draw_ball(f, body.position, 11, color)
+                    continue
+                for k, (x, y) in enumerate(trail):
+                    t = (k + 1) / len(trail)
+                    pygame.draw.circle(f, mix(FIELD_TOP, color, t * 0.6), (int(x), int(y)),
+                                       max(1, int(BALL_RADIUS * t * 0.7)))
+                self.draw_ball(f, body.position, color=color)
+                if self.ready and self.gravity_angle is not None:
+                    dx, dy = math.cos(self.gravity_angle), math.sin(self.gravity_angle)
+                    for k in range(1, 4):
+                        x, y = body.position
+                        pygame.draw.circle(f, color, (int(x + dx * (18 + k * 12)),
+                                                      int(y + dy * (18 + k * 12))), 4 - k // 2)
+        for p in self.particles:
+            p.draw(f)
+        self.screen.blit(f, FIELD)
+
+    def draw_playing(self):
+        level = self.level
+        self.draw_field()
+        number = "" if self.level_index == -1 else f"{self.level_index + 1}. "
+        self.text(number + level["name"], 30, TEXT, "Bold", midleft=(16, 40))
+        for i in range(level.get("lives", 3)):
+            center = (486 + i * 24, 42)
+            if i < self.lives:
+                self.draw_ball(self.screen, center, 9)
+            else:
+                pygame.draw.circle(self.screen, PANEL_HI, center, 9, 2)
+        self.text("Lives", 12, MUTED, midbottom=(486 + (level.get("lives", 3) - 1) * 12, 28))
+        par = level.get("par")
+        for x, label, value in ((664, "Gravity changes", f"{self.changes} / {par}" if par else self.changes),
+                                (776, "Time", f"{self.level_time / FPS:.1f}s")):
+            self.text(label, 12, MUTED, midbottom=(x, 28))
+            color = CORAL if label != "Time" and par and self.changes > par else TEXT
+            self.text(value, 22, color, "Medium", midtop=(x, 30))
+
+        live = self.state == "PLAYING"
+        start = len(self.hot)
+        self.button((840, 18, 168, 44), "Pause", lambda: self.go("PAUSED"))
+        self.text("Gravity", 14, MUTED, midtop=(924, 86))
+        self.draw_stick()
+        air = damping_to_air(self.space.damping)
+        self.text("Air thickness", 14, MUTED, midtop=(924, 318))
+        self.text(f"{round(air * 100)}%", 28, TEXT, "Bold", midtop=(924, 340))
+        meter = pygame.Rect(850, 392, 148, 14)
+        pygame.draw.rect(self.screen, PANEL, meter, border_radius=7)
+        if air > 0.01:
+            pygame.draw.rect(self.screen, MINT, (meter.x, meter.y, meter.w * air, meter.h), border_radius=7)
+        self.button((840, 424, 78, 52), "Less", "thinner")
+        self.button((930, 424, 78, 52), "More", "thicker")
+        self.button((840, 490, 168, 46), "Restart level", self.restart, size=16)
+        self.button((840, 546, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
+                    lambda: self.toggle("muted"), size=13)
+        self.button((930, 546, 78, 42), "Ghost", lambda: self.toggle("ghost_on"),
+                    active=self.save_data["ghost_on"] and self.ghost() is not None, size=13)
+        self.text("Drag or arrows: gravity", 12, MUTED, midtop=(924, 604))
+        self.text("W / S: air", 12, MUTED, midtop=(924, 624))
+        self.text("R: restart, Esc: pause", 12, MUTED, midtop=(924, 644))
+        if not live:
+            del self.hot[start:]
+
+        if live and self.ready:
+            lines = self.wrap(level.get("hint", ""), 15, 520) if level.get("hint") else []
+            lines.append("Choose a direction to begin, or press Space")
+            pill = pygame.Rect(0, 0, 560, 24 * len(lines) + 22)
+            # Sit wherever the message hides the fewest balls and goals.
+            important = [pygame.Rect(FIELD.x + x - 20, FIELD.y + y - 20, 40, 40)
+                         for x, y in as_balls(level["start_pos"])]
+            important += [rect.move(FIELD.topleft) for rect, _ in self.goal_list(level)]
+            important += [pygame.Rect(s['plate']).move(FIELD.topleft)
+                          for s in level.get('switches', [])]
+            spots = [FIELD.bottom - 18 - pill.h, FIELD.top + 18,
+                     FIELD.centery - pill.h // 2, FIELD.top + 390, FIELD.top + 120]
+            pill.centerx = FIELD.centerx
+            pill.y = min(spots, key=lambda y: len(
+                pygame.Rect(pill.x, y, pill.w, pill.h).collidelistall(important)))
+            pygame.draw.rect(self.screen, INK, pill, border_radius=20)
+            pygame.draw.rect(self.screen, PANEL_HI, pill, 2, border_radius=20)
+            for n, line in enumerate(lines):
+                last = n == len(lines) - 1
+                self.text(line, 13 if last else 15, MUTED if last else TEXT,
+                          center=(pill.centerx, pill.y + 23 + n * 24))
+            self.hot.append((pill, self.release))
+        if live and self.death_timer:
+            label = "Out of lives" if self.lives <= 0 else f"{self.lives} {'life' if self.lives == 1 else 'lives'} left"
+            self.text(label, 40, CORAL, "Bold", center=FIELD.center)
+
+    def draw_stick(self):
+        cx, cy = STICK_CENTER
+        pygame.draw.circle(self.screen, mix(PANEL, (0, 0, 0), 0.35), (cx, cy + 4), STICK_RADIUS)
+        pygame.draw.circle(self.screen, PANEL, STICK_CENTER, STICK_RADIUS)
+        pygame.draw.circle(self.screen, PANEL_HI, STICK_CENTER, STICK_RADIUS, 2)
+        for name, (dx, dy) in ARROWS.items():
+            self.arrow((cx + dx * 66, cy + dy * 66), name, MUTED, 8)
+        knob = STICK_CENTER
+        if self.gravity_angle is not None:
+            knob = (cx + math.cos(self.gravity_angle) * 40, cy + math.sin(self.gravity_angle) * 40)
+            pygame.draw.line(self.screen, PANEL_HI, STICK_CENTER, knob, 14)
+        pygame.draw.circle(self.screen, PANEL_HI, STICK_CENTER, 8)
+        self.draw_ball(self.screen, knob, 30 if self.stick_held else 26)
+
+    def wrap(self, text, size, width):
+        lines, line = [], ""
+        for word in text.split():
+            trial = f"{line} {word}".strip()
+            if line and self.font(size).size(trial)[0] > width:
+                lines.append(line)
+                line = word
+            else:
+                line = trial
+        return lines + [line]
+
+    def draw_overlay(self):
+        shade = pygame.Surface(FIELD.size, pygame.SRCALPHA)
+        shade.fill((*INK, 190))
+        self.screen.blit(shade, FIELD)
+        card = pygame.Rect(0, 0, 420, 390)
+        card.center = FIELD.center
+        pygame.draw.rect(self.screen, INK, card, border_radius=22)
+        pygame.draw.rect(self.screen, PANEL_HI, card, 2, border_radius=22)
+        cx, top = card.centerx, card.top
+
+        def choice(row, label, action, primary=False):
+            self.button((cx - 130, top + 188 + row * 62, 260, 48), label, action, primary=primary)
+
+        if self.state == "PAUSED":
+            self.text("Paused", 36, TEXT, "Bold", midtop=(cx, top + 60))
+            choice(0, "Resume", lambda: self.go("PLAYING"), True)
+            choice(1, "Restart level", self.restart)
+            choice(2, "All levels" if self.level_index >= 0 else "Back to editor",
+                   lambda: self.go("SELECT" if self.level_index >= 0 else "EDITOR"))
+        elif self.state == "LOST":
+            self.text("Out of lives", 36, CORAL, "Bold", midtop=(cx, top + 60))
+            self.text("The level restarts with full lives.", 15, MUTED, midtop=(cx, top + 118))
+            choice(0, "Try again", self.restart, True)
+            choice(1, "All levels" if self.level_index >= 0 else "Back to editor",
+                   lambda: self.go("SELECT" if self.level_index >= 0 else "EDITOR"))
+        else:
+            r = self.result
+            self.text("Level cleared", 32, MINT, "Bold", midtop=(cx, top + 18))
+            for s in range(3):
+                self.star((cx - 58 + s * 58, top + 98), 25, s < r["stars"])
+            best = ", new best" if r["best"] else ""
+            self.text(f"Score {r['score']}{best}", 17, TEXT, "Medium", midtop=(cx, top + 130))
+            self.text("Stars: clear it, lose no life, stay within par", 12, MUTED,
+                      midtop=(cx, top + 158))
+            if self.level_index >= 0:
+                last = self.level_index == len(self.levels) - 1
+                choice(0, "All levels" if last else "Next level", self.next_level, True)
+                choice(1, "Play again", self.restart)
+                if not last:
+                    choice(2, "All levels", lambda: self.go("SELECT"))
+            else:
+                choice(0, "Back to editor", lambda: self.go("EDITOR"), True)
+                choice(1, "Play again", self.restart)
+
+    # --- Editor --------------------------------------------------------------
+    def editor_reset(self):
+        self.ed = {"walls": [], "hazards": [], "start": [100, 100], "goal": [600, 400, 80, 80]}
+        self.tool = "Wall"
+        self.drag = None
+        self.history = []
+
+    def editor_level(self):
+        return {"level_id": 999, "name": "Custom level", "difficulty": "custom", "lives": 3,
+                "start_pos": list(self.ed["start"]), "gravity_start": [0, 900],
+                "damping_start": 0.4, "goal_rect": list(self.ed["goal"]),
+                "walls": [list(r) for r in self.ed["walls"]],
+                "hazards": [list(r) for r in self.ed["hazards"]]}
+
+    def editor_save(self):
+        try:
+            with open(CUSTOM_LEVEL_FILE, "w") as f:
+                json.dump(self.editor_level(), f)
+            self.toast("Level saved")
+        except OSError:
+            self.toast("Couldn't save the level")
+
+    def editor_load(self):
+        data = self.read_json(CUSTOM_LEVEL_FILE, None)
+        if not data:
+            self.toast("No saved level yet")
+            return
+        self.ed = {"walls": data["walls"], "hazards": data["hazards"],
+                   "start": data["start_pos"], "goal": data["goal_rect"]}
+        self.history = []
+        self.toast("Level loaded")
+
+    def editor_undo(self):
+        if self.history:
+            self.ed = self.history.pop()
+
+    def editor_remember(self):
+        self.history.append({k: list(v) for k, v in self.ed.items()})
+
+    def editor_clear(self):
+        self.editor_remember()
+        self.ed = {"walls": [], "hazards": [], "start": [100, 100], "goal": [600, 400, 80, 80]}
+
+    def snapped(self, pos):
+        x = min(800, max(0, pos[0] - FIELD.x))
+        y = min(600, max(0, pos[1] - FIELD.y))
+        return round(x / 10) * 10, round(y / 10) * 10
+
+    def drag_rect(self):
+        (x1, y1), (x2, y2) = self.drag, self.snapped(pygame.mouse.get_pos())
+        return [min(x1, x2), min(y1, y2), abs(x1 - x2), abs(y1 - y2)]
+
+    def editor_press(self, pos):
+        if not FIELD.collidepoint(pos):
+            return
+        if self.tool == "Start":
+            self.editor_remember()
+            x, y = self.snapped(pos)
+            self.ed["start"] = [min(775, max(25, x)), min(575, max(25, y))]
+        else:
+            self.drag = self.snapped(pos)
+
+    def editor_release(self):
+        if not self.drag:
+            return
+        rect = self.drag_rect()
+        self.drag = None
+        if rect[2] > 0 and rect[3] > 0:
+            self.editor_remember()
+            if self.tool == "Goal":
+                self.ed["goal"] = rect
+            else:
+                self.ed["walls" if self.tool == "Wall" else "hazards"].append(rect)
+
+    def draw_editor(self):
+        self.text("Level editor", 30, TEXT, "Bold", midleft=(16, 40))
+        f = self.field
+        f.blit(self.field_bg, (0, 0))
+        for x in range(0, 800, 50):
+            pygame.draw.line(f, PANEL_HI, (x, 0), (x, 600))
+        for y in range(0, 600, 50):
+            pygame.draw.line(f, PANEL_HI, (0, y), (800, y))
+        self.draw_goal(f, pygame.Rect(self.ed["goal"]))
+        self.draw_walls(f, [pygame.Rect(r) for r in self.ed["walls"]])
+        self.draw_hazards(f, [pygame.Rect(r) for r in self.ed["hazards"]])
+        pygame.draw.rect(f, WALL_EDGE, (0, 0, 800, 600), 10)
+        self.draw_ball(f, self.ed["start"])
+        if self.drag:
+            pygame.draw.rect(f, TEXT, self.drag_rect(), 2)
+        self.screen.blit(f, FIELD)
+
+        for i, name in enumerate(("Wall", "Hazard", "Start", "Goal")):
+            self.button((840, 80 + i * 54, 168, 44), name,
+                        lambda n=name: setattr(self, "tool", n), active=self.tool == name)
+        actions = (("Test play", lambda: self.load_level(-1, self.editor_level())),
+                   ("Undo", self.editor_undo), ("Save", self.editor_save),
+                   ("Load", self.editor_load), ("Clear", self.editor_clear),
+                   ("Main menu", lambda: self.go("MENU")))
+        for i, (name, action) in enumerate(actions):
+            self.button((840, 316 + i * 54, 168, 44), name, action)
+
+    # --- Main loop -----------------------------------------------------------
+    def handle_events(self):
         for event in pygame.event.get():
-            if event.type == pygame.QUIT: self.running = False
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE: self.state = "MAIN_MENU"
-            for btn in self.main_menu_button:
-                            if btn.handle_event(event):
-                                if btn.text == "Main Menu":
-                                    self.state = "MAIN_MENU"
+            if event.type == pygame.QUIT:
+                self.running = False
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if self.state == "PLAYING" and math.dist(event.pos, STICK_CENTER) <= STICK_RADIUS:
+                    self.stick_held = True
+                    self.aim_stick(event.pos, True)
+                    continue
+                for rect, action in reversed(self.hot):
+                    if rect.collidepoint(event.pos):
+                        if isinstance(action, str):
+                            self.held = action
+                        else:
+                            action()
+                        self.hot = []
+                        break
+                else:
+                    if self.state == "EDITOR":
+                        self.editor_press(event.pos)
+            elif event.type == pygame.MOUSEMOTION and self.stick_held:
+                self.aim_stick(event.pos, False)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                self.held = None
+                self.stick_held = False
+                if self.state == "EDITOR":
+                    self.editor_release()
+            elif event.type == pygame.KEYDOWN:
+                self.handle_key(event.key)
+            elif event.type == pygame.KEYUP and event.key in KEY_DIRS:
+                # Wait a moment, so letting go of a diagonal keeps the diagonal.
+                self.key_settle = 8
+
+    def handle_key(self, key):
+        enter = key in (pygame.K_RETURN, pygame.K_SPACE)
+        if self.state == "PLAYING":
+            if key in KEY_DIRS:
+                self.press_arrow(KEY_DIRS[key])
+            elif key == pygame.K_SPACE:
+                self.release()
+            elif key == pygame.K_r:
+                self.restart()
+            elif key == pygame.K_ESCAPE:
+                self.go("PAUSED")
+        elif self.state == "PAUSED" and (enter or key == pygame.K_ESCAPE):
+            self.go("PLAYING")
+        elif self.state == "WON" and enter:
+            self.next_level() if self.level_index >= 0 else self.go("EDITOR")
+        elif self.state == "LOST" and (enter or key == pygame.K_r):
+            self.restart()
+        elif self.state == "MENU" and enter:
+            self.load_level(self.continue_index())
+        elif key == pygame.K_ESCAPE:
+            self.go("MENU")
+
+    def update(self):
+        self.frame += 1
+        if self.message_timer:
+            self.message_timer -= 1
+        if self.state == "PLAYING":
+            keys = pygame.key.get_pressed()
+            if keys[pygame.K_w] or self.held == "thicker":
+                self.change_air(AIR_STEP)
+            if keys[pygame.K_s] or self.held == "thinner":
+                self.change_air(-AIR_STEP)
+            if self.key_settle:
+                self.key_settle -= 1
+                x, y = self.held_arrows()
+                if not self.key_settle and (x or y):
+                    self.aim(math.atan2(y, x), new_gesture=False)
+            self.tick()
+
+    def draw(self):
+        self.screen.fill(INK)
+        self.hot = []
+        if self.state in ("PLAYING", "PAUSED", "WON", "LOST"):
+            self.draw_playing()
+            if self.state != "PLAYING":
+                self.draw_overlay()
+        else:
+            {"MENU": self.draw_menu, "SELECT": self.draw_select,
+             "STATS": self.draw_stats, "EDITOR": self.draw_editor}[self.state]()
+        if self.message_timer:
+            pill = pygame.Rect(0, 0, 280, 40)
+            pill.midbottom = (FIELD.centerx, H - 30)
+            pygame.draw.rect(self.screen, INK, pill, border_radius=20)
+            self.text(self.message, 15, center=pill.center)
+
     def run(self):
         while self.running:
-            if self.state == "MAIN_MENU":
-                self.handle_menu_input()
-                self.draw_main_menu()
-            elif self.state == "LEVEL_SELECT":
-                self.handle_level_select_input()
-                self.draw_level_select()
-            elif self.state == "PLAYING":
-                self.handle_playing_input()
-                self.update()
-                self.draw_playing()
-            elif self.state == "EDITOR":
-                self.handle_editor_input()
-                self.draw_editor()
-            elif self.state == "STATS":
-                self.handle_stats_input()
-                self.draw_stats()
-            
+            self.handle_events()
+            self.update()
+            self.draw()
             pygame.display.flip()
             self.clock.tick(FPS)
         pygame.quit()
 
+
 if __name__ == "__main__":
-    game = PhysicsGame()
-    game.run()
+    PhysicsGame().run()
