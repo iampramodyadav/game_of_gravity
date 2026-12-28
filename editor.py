@@ -5,14 +5,17 @@ import math
 
 import pygame
 
-from world import BALL_RADIUS, as_balls, circle_hits, inside
+from world import BALL_RADIUS, PORTAL_RADIUS, as_balls, circle_hits, inside
 
 CARDS = 8                  # level cards per page on the "My levels" tab
 MAX_BALLS = 3
 MAX_PLATES = 4
 PULLS = [("none", [0, 0]), ("down", [0, 900]), ("right", [900, 0]),
          ("up", [0, -900]), ("left", [-900, 0])]
-TOOLS = ["Wall", "Hazard", "Ball", "Goal", "Door", "Zone", "Erase"]
+TOOLS = ["Wall", "Hazard", "Ball", "Goal", "Door", "Zone", "Fan", "Pad", "Portal", "Gem", "Erase"]
+TURNS = [("up", [0, -1]), ("right", [1, 0]), ("down", [0, 1]), ("left", [-1, 0])]
+MAX_GEMS = 3
+MAX_PORTALS = 3
 HELP = {
     "Wall": "Drag to draw a wall.",
     "Hazard": "Drag to draw a red hazard.",
@@ -21,6 +24,10 @@ HELP = {
     "Door": "Step 1 of 2: drag to draw the door.",
     "Zone": "Drag to draw a no-gravity zone.",
     "Erase": "Tap something to remove it.",
+    "Fan": "Drag to draw wind. Tap Fan again to turn it",
+    "Pad": "Drag a thin strip on a wall or floor. Tap Pad again to turn it",
+    "Portal": "Tap to place one end of a portal pair.",
+    "Gem": "Tap to place a gem. Up to 3, all optional to collect.",
 }
 
 
@@ -28,7 +35,8 @@ def blank_level(slot):
     return {"level_id": 1000 + slot, "name": f"My level {slot}", "difficulty": "custom",
             "lives": 3, "start_pos": [[80, 80]], "gravity_start": [0, 900],
             "damping_start": 0.4, "goal_rect": [670, 460, 90, 90],
-            "walls": [], "hazards": [], "switches": [], "zones": []}
+            "walls": [], "hazards": [], "switches": [], "zones": [],
+            "fans": [], "pads": [], "portals": [], "gems": []}
 
 
 def tidy(level, slot):
@@ -54,6 +62,13 @@ def problems(level):
             return f"Ball {i} starts on a hazard"
         if inside(pos, goal):
             return f"Ball {i} starts inside its goal"
+    ends = [p[k] for p in level.get("portals", []) for k in ("a", "b")]
+    for i, pos in enumerate(balls, 1):
+        if any(math.dist(pos, end) < PORTAL_RADIUS for end in ends):
+            return f"Ball {i} starts inside a portal"
+    for point in level.get("gems", []) + ends:
+        if any(inside(point, r) for r in solid):
+            return "A gem or portal is buried in a wall or door"
     for i, a in enumerate(balls):
         if any(math.dist(a, b) < BALL_RADIUS * 2 for b in balls[i + 1:]):
             return "Two balls overlap"
@@ -121,12 +136,19 @@ class Editor:
 
     def cancel_drawing(self):
         self.drag = None
+        self.portal = None     # first end, waiting for the second
+        self.turn = 0          # which way the next fan or pad points
         self.moving = None
         self.door = None       # drawn, waiting for its plate
         self.plate_hold = False
         self.goal_ball = 0
 
     def choose_tool(self, name):
+        if name == self.tool and name in ("Fan", "Pad"):
+            self.turn = (self.turn + 1) % len(TURNS)
+        elif name != self.tool:
+            self.turn = 0
+        self.portal = None
         self.tool = name
         self.confirm_delete = False
         self.drag = self.door = None
@@ -245,6 +267,13 @@ class Editor:
             return
         if self.tool == "Erase":
             self.erase(pos)
+        elif self.tool == "Gem":
+            if len(self.draft["gems"]) >= MAX_GEMS:
+                self.toast(f"{MAX_GEMS} gems is the limit")
+            else:
+                self.change("gems", self.draft["gems"] + [self.ball_spot(self.snapped(pos))])
+        elif self.tool == "Portal":
+            self.place_portal(self.ball_spot(self.snapped(pos)))
         elif self.tool == "Ball":
             found = self.ball_at(pos)
             if found is not None:
@@ -274,6 +303,10 @@ class Editor:
         if self.tool in ("Wall", "Hazard", "Zone"):
             key = {"Wall": "walls", "Hazard": "hazards", "Zone": "zones"}[self.tool]
             self.change(key, self.draft[key] + [rect])
+        elif self.tool in ("Fan", "Pad"):
+            key = "fans" if self.tool == "Fan" else "pads"
+            piece = {"rect": rect, "dir": TURNS[self.turn][1]}
+            self.change(key, self.draft[key] + [piece])
         elif self.tool == "Goal":
             if rect[2] < 30 or rect[3] < 30:
                 self.toast("Draw a bigger goal")
@@ -295,6 +328,18 @@ class Editor:
                 switch = {"plate": rect, "door": self.door, "hold": self.plate_hold}
                 self.door = None
                 self.change("switches", self.draft["switches"] + [switch])
+
+    def place_portal(self, spot):
+        if len(self.draft["portals"]) >= MAX_PORTALS:
+            self.toast(f"{MAX_PORTALS} portal pairs is the limit")
+        elif self.portal is None:
+            self.portal = spot
+        elif math.dist(self.portal, spot) < PORTAL_RADIUS * 3:
+            self.toast("Put the other end further away")
+        else:
+            pair = {"a": self.portal, "b": spot}
+            self.portal = None
+            self.change("portals", self.draft["portals"] + [pair])
 
     def add_ball(self, spot):
         if len(self.draft["start_pos"]) >= MAX_BALLS:
@@ -321,6 +366,24 @@ class Editor:
             self.goal_ball = 0
             self.autosave()
             return
+        gems = self.draft["gems"]
+        for i, gem in enumerate(gems):
+            if math.dist(local, gem) <= 20:
+                self.change("gems", gems[:i] + gems[i + 1:])
+                return
+        portals = self.draft["portals"]
+        for i, pair in enumerate(portals):
+            if min(math.dist(local, pair["a"]), math.dist(local, pair["b"])) <= PORTAL_RADIUS:
+                self.change("portals", portals[:i] + portals[i + 1:])
+                return
+        for key in ("pads", "fans"):
+            pieces = self.draft[key]
+            if key == "fans" and any(inside(local, r) for r in self.draft["walls"] + self.draft["hazards"]):
+                break                      # a wall or hazard drawn over a fan goes first
+            for i in reversed(range(len(pieces))):
+                if inside(local, pieces[i]["rect"]):
+                    self.change(key, pieces[:i] + pieces[i + 1:])
+                    return
         switches = self.draft["switches"]
         for i in reversed(range(len(switches))):
             if inside(local, switches[i]["plate"]) or inside(local, switches[i]["door"]):
@@ -357,11 +420,11 @@ class Editor:
         self.draw_editor_field()
 
         for i, name in enumerate(TOOLS):
-            x, y, w = 840 + (i % 2) * 86, 80 + (i // 2) * 42, 82
+            x, y, w = 840 + (i % 3) * 57, 80 + (i // 3) * 42, 54
             if name == "Erase":
-                w = 168
+                w = 111
             self.button((x, y, w, 36), name, lambda n=name: self.choose_tool(n),
-                        active=self.tool == name, size=14)
+                        active=self.tool == name, size=12)
 
         separate = bool(draft.get("goals"))
         together = bool(draft.get("together"))
@@ -394,6 +457,10 @@ class Editor:
                     pygame.draw.circle(self.screen, (20, 22, 56), center, 12, 2)
 
         help_text = HELP[self.tool]
+        if self.tool in ("Fan", "Pad"):
+            help_text += f". Now: {TURNS[self.turn][0]}"
+        if self.tool == "Portal" and self.portal is not None:
+            help_text = "Now tap where the other end goes."
         if self.tool == "Door" and self.door is not None:
             help_text = "Step 2 of 2: drag to draw the plate that opens this door."
         status = problems(draft)
@@ -411,11 +478,18 @@ class Editor:
         for y in range(0, 600, 50):
             pygame.draw.line(f, (58, 64, 138), (0, y), (800, y))
         self.draw_zones(f, draft["zones"])
+        self.draw_fans(f, draft["fans"])
         for rect, color in self.goal_list(draft):
             self.draw_goal(f, rect, color)
         self.draw_walls(f, [pygame.Rect(r) for r in draft["walls"]])
         self.draw_switches(f, draft["switches"], [False] * len(draft["switches"]))
         self.draw_hazards(f, [pygame.Rect(r) for r in draft["hazards"]])
+        self.draw_pads(f, draft["pads"])
+        self.draw_portals(f, draft["portals"])
+        for x, y in draft["gems"]:
+            self.draw_gem(f, x, y)
+        if self.portal:
+            pygame.draw.circle(f, (255, 150, 210), self.portal, PORTAL_RADIUS, 2)
         pygame.draw.rect(f, (132, 140, 204), (0, 0, 800, 600), 10)
         for i, pos in enumerate(draft["start_pos"]):
             self.draw_ball(f, pos, color=self.ball_colors[i])

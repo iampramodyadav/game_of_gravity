@@ -17,7 +17,7 @@ This creates a unique puzzle experience where planning and physics understanding
 ## ✨ Features
 
 ### Core Gameplay
-- 🎯 **32 Levels**: a 20-level campaign plus 12 teamwork levels
+- 🎯 **170 Levels**: 50 in order, 50 teamwork, 50 expert and 20 physics
 - 🔊 **Synthesized sound** (mute button in game)
 - 👻 **Ghost replay** of your fastest run on each level
 - 💀 **Lives System** with hazard-based respawning
@@ -53,13 +53,22 @@ Every control also has an on-screen button for touch.
 
 Each level waits until you choose a direction, so you can plan first.
 
-## 📊 Difficulty Levels
+## 📊 Level Sets
 
-- 🟢 **Easy** (1-4): 5 lives
-- 🟡 **Medium** (5-8): 4 lives
-- 🔴 **Hard** (9-12): 4 lives
-- 🟣 **Insane** (13-20): 3 lives
-- 🤝 **Teamwork** (21-32): 4 lives, playable in any order
+- **Levels** (50): unlock in order. 1-4 easy, 5-8 medium, then hard and insane
+- **Teamwork** (50): several balls, plates and zones; play in any order
+- **Expert** (50): long routes and combined mechanics; play in any order
+
+## 🧪 Physics Elements
+
+The **Physics** tab has 20 levels using these.
+
+| Level key | Effect |
+|------|------|
+| `fans` `{rect, dir}` | Wind that pushes a ball, stronger than gravity |
+| `pads` `{rect, dir}` | Launches a ball in the arrow's direction |
+| `portals` `{a, b}` | Two-way teleport that keeps the ball's speed |
+| `gems` `[x, y]` | Optional collectibles; best count is saved |
 
 ## 🧩 Teamwork Mechanics
 
@@ -75,6 +84,24 @@ Each level waits until you choose a direction, so you can plan first.
 
 `level_id` is a permanent name used by save data. The number shown in game is the position in the file, so you can reorder levels freely.
 
+## ✏️ Level Editor
+
+Make as many levels as you like with **New**, move between them with **< >**, and remove one with **Delete** (tap twice). Pick a tool and draw. Changes save by themselves to `my_levels.json`.
+
+| Tool or setting | What it does |
+|------|------|
+| Wall, Hazard, Zone | Drag a rectangle (zones have no gravity) |
+| Ball | Tap to add (up to 3), drag to move |
+| Goal | Drag to place; with "one each", pick the ball first |
+| Door | Drag the door, then drag the plate that opens it |
+| Fan, Pad | Drag a rectangle; tap the tool again to turn it |
+| Portal | Tap one end, then the other |
+| Gem | Tap to place, up to 3 |
+| Erase | Tap an item to remove it |
+| Goals / Win / Plate / Start pull / Air / Lives | Level rules |
+
+**Test play** tries the level. Winning marks it *Cleared* and sets par. Saved levels appear under **All levels → My levels**.
+
 ## 🛠️ Technical Details
 
 ### Built With
@@ -89,6 +116,8 @@ gravity-puzzle/
 ├── main.py           # Screens, input and drawing
 ├── world.py          # Physics rules
 ├── sound.py          # Synthesized sounds
+├── editor.py         # Level editor
+├── my_levels.json    # Your levels (auto-generated)
 ├── ghosts.json       # Best runs (auto-generated)
 ├── levels.json       # Level definitions
 ├── assets/           # Poppins font (SIL Open Font License)

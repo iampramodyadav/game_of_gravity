@@ -117,6 +117,10 @@
     }
    ],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "goals": [
     [
      390,
@@ -243,6 +247,10 @@
     }
    ],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "goals": [
     [
      690,
@@ -292,6 +300,10 @@
    "hazards": [],
    "switches": [],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "cleared": "023ffff3c4",
    "par": 1
   },
@@ -346,6 +358,10 @@
    ],
    "switches": [],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "cleared": "58019efa86",
    "par": 15
   },
@@ -375,6 +391,10 @@
    "hazards": [],
    "switches": [],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "cleared": "023ffff3c4",
    "par": 1
   },
@@ -487,6 +507,10 @@
    "hazards": [],
    "switches": [],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "cleared": "c5979f0816",
    "par": 11
   },
@@ -657,6 +681,10 @@
      50
     ]
    ],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "goals": [
     [
      500,
@@ -731,6 +759,10 @@
    ],
    "switches": [],
    "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": [],
    "cleared": "d8cf70974a",
    "par": 3
   },
@@ -759,7 +791,162 @@
    "walls": [],
    "hazards": [],
    "switches": [],
-   "zones": []
+   "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": []
+  },
+  "10": {
+   "level_id": 1010,
+   "name": "My level 10",
+   "difficulty": "custom",
+   "lives": 3,
+   "start_pos": [
+    [
+     80,
+     80
+    ]
+   ],
+   "gravity_start": [
+    0,
+    900
+   ],
+   "damping_start": 0.4,
+   "goal_rect": [
+    670,
+    460,
+    90,
+    90
+   ],
+   "walls": [],
+   "hazards": [
+    [
+     330,
+     570,
+     290,
+     10
+    ]
+   ],
+   "switches": [
+    {
+     "plate": [
+      550,
+      510,
+      60,
+      50
+     ],
+     "door": [
+      300,
+      20,
+      20,
+      570
+     ],
+     "hold": false
+    },
+    {
+     "plate": [
+      60,
+      540,
+      50,
+      60
+     ],
+     "door": [
+      630,
+      450,
+      30,
+      140
+     ],
+     "hold": false
+    }
+   ],
+   "zones": [],
+   "fans": [
+    {
+     "rect": [
+      340,
+      460,
+      180,
+      70
+     ],
+     "dir": [
+      0,
+      1
+     ]
+    }
+   ],
+   "pads": [
+    {
+     "rect": [
+      360,
+      230,
+      90,
+      210
+     ],
+     "dir": [
+      1,
+      0
+     ]
+    },
+    {
+     "rect": [
+      600,
+      220,
+      90,
+      200
+     ],
+     "dir": [
+      -1,
+      0
+     ]
+    }
+   ],
+   "portals": [
+    {
+     "a": [
+      550,
+      320
+     ],
+     "b": [
+      250,
+      40
+     ]
+    }
+   ],
+   "gems": [],
+   "cleared": "f2af6a8ada",
+   "par": 9
+  },
+  "11": {
+   "level_id": 1011,
+   "name": "My level 11",
+   "difficulty": "custom",
+   "lives": 3,
+   "start_pos": [
+    [
+     80,
+     80
+    ]
+   ],
+   "gravity_start": [
+    0,
+    900
+   ],
+   "damping_start": 0.4,
+   "goal_rect": [
+    670,
+    460,
+    90,
+    90
+   ],
+   "walls": [],
+   "hazards": [],
+   "switches": [],
+   "zones": [],
+   "fans": [],
+   "pads": [],
+   "portals": [],
+   "gems": []
   }
  }
 }

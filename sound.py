@@ -31,6 +31,9 @@ class Sounds:
                                            (784, 784, 0.09), (1047, 1047, 0.25)])
             self.bank["dock"] = self.make([(784, 784, 0.07), (1175, 1175, 0.14)])
             self.bank["switch"] = self.make([(220, 220, 0.05), (330, 330, 0.09)])
+            self.bank["bounce"] = self.make([(180, 620, 0.14)])
+            self.bank["portal"] = self.make([(900, 300, 0.1), (300, 900, 0.1)])
+            self.bank["gem"] = self.make([(1319, 1319, 0.05), (1760, 1760, 0.12)])
             self.bank["death"] = self.make([(330, 70, 0.4)])
         except Exception:
             self.bank = {}

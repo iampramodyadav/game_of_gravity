@@ -3,6 +3,10 @@ import pymunk
 
 BALL_RADIUS = 15
 FPS = 60
+FAN_PUSH = 1500          # stronger than gravity, so a fan can hold the ball up
+PAD_SPEED = 850          # a bounce pad sends the ball off at least this fast
+PORTAL_RADIUS = 24
+GEM_RADIUS = 14
 
 
 def as_balls(start):
@@ -32,6 +36,10 @@ class World:
       together   true if every ball must be in the goal at the same moment
       switches   [{"plate": rect, "door": rect, "hold": bool}]
       zones      rects with no gravity inside
+      fans       [{"rect": rect, "dir": [dx, dy]}] wind that pushes balls
+      pads       [{"rect": rect, "dir": [dx, dy]}] bounce pads
+      portals    [{"a": [x, y], "b": [x, y]}] two-way, speed is kept
+      gems       [[x, y]] optional things to collect
     """
 
     def __init__(self, level):
@@ -42,6 +50,10 @@ class World:
         self.hazards = level.get("hazards", [])
         self.zones = level.get("zones", [])
         self.switches = level.get("switches", [])
+        self.fans = level.get("fans", [])
+        self.pads = level.get("pads", [])
+        self.portals = level.get("portals", [])
+        self.gems = level.get("gems", [])
         self.together = level.get("together", False)
         edges = [(0, 0, 800, 10), (0, 590, 800, 10), (0, 0, 10, 600), (790, 0, 10, 600)]
         for rect in edges + [tuple(r) for r in level["walls"]]:
@@ -62,6 +74,8 @@ class World:
             self.balls.append(body)
             self.shapes.append(shape)
         self.docked = [False] * len(starts)
+        self.in_portal = [False] * len(starts)   # must leave a portal before reusing it
+        self.collected = [False] * len(self.gems)
 
     @staticmethod
     def block(rect):
@@ -98,11 +112,35 @@ class World:
                 if any(inside(body.position, z) for z in self.zones):
                     body.apply_force_at_world_point((-gx * body.mass, -gy * body.mass),
                                                     body.position)
+        if self.fans:
+            for i in self.active():
+                body = self.balls[i]
+                for fan in self.fans:
+                    if inside(body.position, fan["rect"]):
+                        dx, dy = fan["dir"]
+                        body.apply_force_at_world_point(
+                            (dx * FAN_PUSH * body.mass, dy * FAN_PUSH * body.mass), body.position)
         self.space.step(1 / FPS)
         events = []
         live = self.active()
+        for i in live:
+            body = self.balls[i]
+            if self.portals:
+                self.use_portals(i, events)
+            for pad in self.pads:
+                if circle_hits(body.position, pad["rect"]):
+                    dx, dy = pad["dir"]
+                    vx, vy = body.velocity
+                    along = vx * dx + vy * dy
+                    if along < PAD_SPEED * 0.9:
+                        body.velocity = (vx + (PAD_SPEED - along) * dx, vy + (PAD_SPEED - along) * dy)
+                        events.append("bounce")
+            for n, (x, y) in enumerate(self.gems):
+                if not self.collected[n] and body.position.get_distance((x, y)) < BALL_RADIUS + GEM_RADIUS:
+                    self.collected[n] = True
+                    events.append("gem")
         if any(circle_hits(self.balls[i].position, h) for i in live for h in self.hazards):
-            return ["dead"]
+            return events + ["dead"]
         for n, switch in enumerate(self.switches):
             pressed = any(circle_hits(self.balls[i].position, switch["plate"]) for i in live)
             if pressed and self.set_open(n, True):
@@ -123,14 +161,28 @@ class World:
                 events.append("won")
         return events
 
+    def use_portals(self, i, events):
+        body = self.balls[i]
+        for portal in self.portals:
+            for here, there in (("a", "b"), ("b", "a")):
+                if body.position.get_distance(tuple(portal[here])) < PORTAL_RADIUS:
+                    if not self.in_portal[i]:
+                        self.in_portal[i] = True
+                        body.position = tuple(portal[there])
+                        events.append("portal")
+                    return
+        self.in_portal[i] = False
+
     # Snapshots let the level checker branch from any moment.
     def snapshot(self):
         return (tuple((tuple(b.position), tuple(b.velocity), b.angular_velocity)
                       for b in self.balls),
-                tuple(self.docked), tuple(self.open), tuple(self.space.gravity))
+                tuple(self.docked), tuple(self.open), tuple(self.space.gravity),
+                tuple(self.in_portal), tuple(self.collected))
 
     def restore(self, snap):
-        balls, docked, opened, gravity = snap
+        balls, docked, opened, gravity, in_portal, collected = snap
+        self.in_portal, self.collected = list(in_portal), list(collected)
         for i, value in enumerate(opened):
             self.set_open(i, value)
         for i, (pos, vel, spin) in enumerate(balls):
