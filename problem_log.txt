@@ -1,0 +1,72 @@
+Timeout (0:00:05)!
+Thread 0x000000016cf9f000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 967 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 986 in <module>
+slow frame: 205.9s on PLAYING
+Timeout (0:00:05)!
+Thread 0x000000016cf9f000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 967 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 986 in <module>
+slow frame: 38.0s on PLAYING
+Timeout (0:00:05)!
+Thread 0x000000016cf9f000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 967 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 986 in <module>
+slow frame: 96.8s on PLAYING
+Timeout (0:00:05)!
+Thread 0x000000017120b000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 967 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 986 in <module>
+slow frame: 196.9s on PLAYING
+Timeout (0:00:05)!
+Thread 0x000000016f053000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 997 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 1016 in <module>
+slow frame: 46.4s on WON
+Timeout (0:00:05)!
+Thread 0x000000016f053000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 997 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 1016 in <module>
+slow frame: 5983.3s on SELECT
+Timeout (0:00:05)!
+Thread 0x000000016f053000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 997 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 1016 in <module>
+slow frame: 25.0s on MENU
+Timeout (0:00:05)!
+Thread 0x00000001701f7000 (most recent call first):
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2480 in _sleep_ms
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2912 in _park_while_backgrounded
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 2408 in _after_frame
+  File "/private/var/containers/Bundle/Application/BE9E1AE5-0C1F-4AB6-B41B-3A99BAFC37B4/Juno.app/python-home/lib/python3.13/_juno_pygame_shim.py", line 3411 in _display_flip
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 1033 in run
+  File "/private/var/mobile/Containers/Shared/AppGroup/A5076F5E-029C-4D72-BA04-E13AE8DE2417/File Provider Storage/PyProjects/gravity-puzzle/main.py", line 1052 in <module>
+slow frame: 6.8s on PLAYING

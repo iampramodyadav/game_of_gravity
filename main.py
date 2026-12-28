@@ -1,12 +1,17 @@
 """Gravity Puzzle: you don't move the ball, you change the laws around it."""
+import faulthandler
 import hashlib
 import json
 import math
 import os
 import random
+import time
+import traceback
+import warnings
 
 import pygame
 
+from editor import CARDS, Editor
 from sound import Sounds
 from world import BALL_RADIUS, FPS, World, as_balls
 
@@ -16,8 +21,8 @@ FIELD = pygame.Rect(16, 80, 800, 600)  # the 800x600 level area
 GRAVITY = 900
 THICKEST = 0.02                        # pymunk damping at 100% air
 AIR_STEP = 0.01
-STICK_CENTER = (924, 204)
-STICK_RADIUS = 82
+STICK_CENTER = (928, 514)
+STICK_RADIUS = 86                      # lower right, under the thumb
 STICK_DEAD = 18                        # touches this close to the middle are ignored
 SNAP = math.radians(8)                 # pull near-straight angles to exactly straight
 
@@ -25,9 +30,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LEVEL_FILE = os.path.join(HERE, "levels.json")
 SAVE_FILE = os.path.join(HERE, "save_data.json")
 CUSTOM_LEVEL_FILE = os.path.join(HERE, "custom_level.json")
+MY_LEVELS_FILE = os.path.join(HERE, "my_levels.json")
+LOG_FILE = os.path.join(HERE, "problem_log.txt")
+# Shown on devices without GPU scaling, such as Juno on iPad. Nothing is wrong.
+warnings.filterwarnings("ignore", message="no fast renderer available")
 GHOST_FILE = os.path.join(HERE, "ghosts.json")
 SAVE_VERSION = 2
-CAMPAIGN = 20                          # levels 1-20 unlock in order; later ones are open
+CAMPAIGN = 50                          # these unlock in order; later ones are open
+PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150)]
+PER_SCREEN = 20
 BALL_COLORS = [(255, 200, 87), (108, 196, 255), (224, 140, 255)]
 REDESIGNED = {3, 4, 7, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20}
 
@@ -49,7 +60,8 @@ AMBER = (255, 200, 87)
 ARROWS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 KEY_DIRS = {pygame.K_UP: "up", pygame.K_DOWN: "down",
             pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}
-TIERS = {"easy": MINT, "medium": AMBER, "hard": (255, 145, 90), "insane": CORAL}
+TIERS = {"easy": MINT, "medium": AMBER, "hard": (255, 145, 90), "insane": CORAL,
+         "expert": (224, 140, 255)}
 
 
 def damping_to_air(damping):
@@ -86,7 +98,10 @@ class Particle:
                            (int(self.x), int(self.y)), max(1, int(self.size * t)))
 
 
-class PhysicsGame:
+class PhysicsGame(Editor):
+    field_rect = FIELD
+    ball_colors = BALL_COLORS
+
     def __init__(self):
         Sounds.prepare()
         pygame.init()
@@ -99,10 +114,12 @@ class PhysicsGame:
         self.fonts = {}
         self.levels = self.read_json(LEVEL_FILE, [])
         self.load_save_data()
+        self.unlock_after_cleared()
         self.sounds = Sounds()
         self.sounds.muted = self.save_data.get("muted", False)
         self.ghosts = self.read_json(GHOST_FILE, {})
         self.page = 0
+        self.sub = 0           # screen of cards within a tab
         self.field_bg = self.make_gradient(FIELD.size, FIELD_TOP, FIELD_BOTTOM)
         self.field = pygame.Surface(FIELD.size)
         rng = random.Random(7)
@@ -117,7 +134,8 @@ class PhysicsGame:
         self.frame = 0
         self.message = ""
         self.message_timer = 0
-        self.editor_reset()
+        self.custom_slot, self.custom_from = 1, "EDITOR"
+        self.editor_init(MY_LEVELS_FILE, CUSTOM_LEVEL_FILE)
         self.demo_reset()
 
     # --- Files ---------------------------------------------------------------
@@ -146,6 +164,21 @@ class PhysicsGame:
             data["version"] = SAVE_VERSION
         self.save_data = {**blank, **data}
 
+    def unlock_after_cleared(self):
+        """Anyone who had finished the old last level gets the new ones after it."""
+        for i, level in enumerate(self.levels[:CAMPAIGN]):
+            if str(level["level_id"]) in self.save_data["level_scores"]:
+                unlock = min(CAMPAIGN, i + 2)
+                self.save_data["unlocked_levels"] = max(self.save_data["unlocked_levels"], unlock)
+
+    @staticmethod
+    def place(index):
+        """(tab, number within the tab) for a level's position in the file."""
+        for tab, (_, first, end) in enumerate(PAGES):
+            if first <= index < end:
+                return tab, index - first + 1
+        return 0, index + 1
+
     def save_game(self):
         try:
             with open(SAVE_FILE, "w") as f:
@@ -161,6 +194,9 @@ class PhysicsGame:
             return
         self.level = custom if custom is not None else self.levels[index]
         self.level_index = -1 if custom is not None else index
+        if self.level_index >= 0:          # "All levels" returns to this card
+            self.page, number = self.place(index)
+            self.sub = (number - 1) // PER_SCREEN
         self.lives = self.level.get("lives", 3)
         self.level_time = 0
         self.changes = 0
@@ -299,7 +335,7 @@ class PhysicsGame:
 
     def win(self):
         score = max(100, 10000 - self.level_time * 2)
-        par = self.level.get("par")
+        par = self.level.get("par") if self.level_index >= 0 else self.cleared_par(self.level)
         stars = 1 + (self.deaths_here == 0) + (par is None or self.changes <= par)
         self.result = {"score": score, "stars": stars, "best": False}
         if self.level_index >= 0:
@@ -315,6 +351,9 @@ class PhysicsGame:
             self.keep_ghost(key)
             save["total_time"] += self.level_time / FPS
             self.save_game()
+        else:
+            self.mark_cleared()
+            self.keep_ghost(str(self.level["level_id"]))
         self.state = "WON"
 
     @staticmethod
@@ -326,8 +365,6 @@ class PhysicsGame:
         return hashlib.md5(text.encode()).hexdigest()[:10]
 
     def ghost(self):
-        if self.level_index < 0:
-            return None
         ghost = self.ghosts.get(str(self.level["level_id"]))
         if ghost and ghost["layout"] == self.layout_id(self.level):
             return ghost
@@ -357,6 +394,14 @@ class PhysicsGame:
     def restart(self):
         custom = self.level if self.level_index == -1 else None
         self.load_level(self.level_index, custom)
+
+    def exit_label(self):
+        if self.level_index >= 0:
+            return "All levels"
+        return "Back to editor" if self.custom_from == "EDITOR" else "My levels"
+
+    def leave_level(self):
+        self.go("EDITOR" if self.level_index < 0 and self.custom_from == "EDITOR" else "SELECT")
 
     def next_level(self):
         if 0 <= self.level_index < len(self.levels) - 1:
@@ -503,9 +548,9 @@ class PhysicsGame:
             self.text("No gravity", 14, (196, 176, 255), "Medium", surface, center=r.center)
 
     def draw_switches(self, surface, switches, opened):
-        colors = [(255, 160, 90), (120, 230, 140)]
+        colors = [(255, 160, 90), (120, 230, 140), (240, 120, 200), (240, 230, 100)]
         for i, switch in enumerate(switches):
-            color = colors[i % 2]
+            color = colors[i % len(colors)]
             door, plate = pygame.Rect(switch["door"]), pygame.Rect(switch["plate"])
             if opened[i]:
                 pygame.draw.rect(surface, mix(FIELD_TOP, color, 0.5), door, 2, border_radius=5)
@@ -547,7 +592,7 @@ class PhysicsGame:
         self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 188))
         self.text("Don't move the ball. Change the world.", 17, MUTED, topleft=(68, 288))
         next_up = self.continue_index()
-        self.button((68, 342, 300, 62), f"Play level {next_up + 1}",
+        self.button((68, 342, 300, 62), f"Play level {self.place(next_up)[1]}",
                     lambda: self.load_level(next_up), primary=True, size=22)
         self.button((68, 424, 300, 50), "All levels", lambda: self.go("SELECT"))
         self.button((68, 490, 300, 50), "Level editor", lambda: self.go("EDITOR"))
@@ -582,34 +627,89 @@ class PhysicsGame:
     def draw_select(self):
         self.text("Choose a level", 32, TEXT, "Bold", topleft=(40, 18))
         self.button((872, 24, 112, 42), "Back", lambda: self.go("MENU"))
-        for page, label in enumerate(("Levels 1-20", "Teamwork 21+")):
-            self.button((420 + page * 180, 24, 168, 42), label,
-                        lambda p=page: setattr(self, "page", p), active=self.page == page, size=16)
+        labels = [name for name, _, _ in PAGES] + ["My levels"]
+        for page, label in enumerate(labels):
+            self.button((306 + page * 138, 24, 130, 42), label,
+                        lambda p=page: self.show_tab(p), active=self.page == page, size=15)
         mouse = pygame.mouse.get_pos()
-        first = self.page * CAMPAIGN
-        for i in range(first, min(first + CAMPAIGN, len(self.levels))):
-            level, slot = self.levels[i], i - first
-            card = pygame.Rect(40 + (slot % 4) * 240, 86 + (slot // 4) * 120, 224, 106)
+        if self.page == len(PAGES):
+            self.draw_my_levels()
+            return
+        _, first, end = PAGES[self.page]
+        end = min(end, len(self.levels))
+        screens = max(1, (end - first + PER_SCREEN - 1) // PER_SCREEN)
+        self.sub = max(0, min(self.sub, screens - 1))
+        start = first + self.sub * PER_SCREEN
+        for i in range(start, min(end, start + PER_SCREEN)):
+            level, slot = self.levels[i], i - start
+            card = pygame.Rect(40 + (slot % 4) * 240, 80 + (slot // 4) * 112, 224, 100)
             open_ = self.is_open(i)
             face = PANEL_HI if open_ and card.collidepoint(mouse) else PANEL
             pygame.draw.rect(self.screen, face if open_ else mix(INK, PANEL, 0.45), card, border_radius=12)
             tier = TIERS.get(level.get("difficulty"), MUTED)
             pygame.draw.rect(self.screen, tier if open_ else mix(INK, tier, 0.35),
                              (card.x, card.y + 14, 5, card.height - 28), border_radius=3)
-            self.text(i + 1, 26, TEXT if open_ else MUTED, "Bold",
+            self.text(i - first + 1, 26, TEXT if open_ else MUTED, "Bold",
                       topleft=(card.x + 16, card.y + 8))
             self.text(level["name"], 13, TEXT if open_ else MUTED, "Medium",
                       topleft=(card.x + 16, card.y + 45))
             if open_:
                 stars = self.save_data["level_stars"].get(str(level["level_id"]), 0)
                 for s in range(3):
-                    self.star((card.x + 25 + s * 22, card.y + 81), 9, s < stars)
+                    self.star((card.x + 25 + s * 22, card.y + 78), 9, s < stars)
                 self.draw_thumbnail(level, pygame.Rect(card.right - 92, card.y + 10, 82, 62))
                 self.hot.append((card, lambda i=i: self.load_level(i)))
             else:
                 self.text("Locked", 12, MUTED, topleft=(card.x + 16, card.y + 70))
             self.text(level.get("difficulty", "").capitalize(), 11, tier if open_ else MUTED,
                       bottomright=(card.right - 10, card.bottom - 7))
+
+        if screens > 1:
+            self.button((300, 646, 120, 40), "Previous",
+                        lambda: setattr(self, "sub", (self.sub - 1) % screens), size=15)
+            low, high = start - first + 1, min(end, start + PER_SCREEN) - first
+            self.text(f"{low}-{high} of {end - first}", 15, center=(W // 2, 666))
+            self.button((604, 646, 120, 40), "Next",
+                        lambda: setattr(self, "sub", (self.sub + 1) % screens), size=15)
+
+    def show_tab(self, page):
+        self.page, self.sub = page, 0
+
+    def draw_my_levels(self):
+        mouse = pygame.mouse.get_pos()
+        slots = sorted(self.my_levels) + [None]          # None is the "new level" card
+        pages = (len(slots) + CARDS - 1) // CARDS
+        self.my_page = max(0, min(self.my_page, pages - 1))
+        for i, slot in enumerate(slots[self.my_page * CARDS:(self.my_page + 1) * CARDS]):
+            card = pygame.Rect(40 + (i % 4) * 240, 100 + (i // 4) * 190, 224, 170)
+            hover = card.collidepoint(mouse)
+            pygame.draw.rect(self.screen, PANEL_HI if hover else PANEL, card, border_radius=12)
+            if slot is None:
+                self.text("+", 54, AMBER, "Medium", center=(card.centerx, card.centery - 16))
+                self.text("New level", 16, TEXT, "Medium", center=(card.centerx, card.centery + 36))
+                self.hot.append((card, self.create_level))
+                continue
+            level = self.my_levels[slot]
+            self.text(f"My level {slot}", 16, TEXT, "Medium", topleft=(card.x + 14, card.y + 10))
+            self.draw_thumbnail(level, pygame.Rect(card.x + 14, card.y + 40, 128, 96))
+            self.hot.append((card, lambda n=slot: self.play_mine(n, "SELECT")))
+            done = self.cleared_par(level) is not None
+            self.text("Cleared" if done else "Not cleared yet", 12, MINT if done else MUTED,
+                      topleft=(card.x + 14, card.y + 144))
+            self.button((card.right - 70, card.y + 132, 60, 30), "Edit",
+                        lambda n=slot: (self.open_slot(n), self.go("EDITOR")), size=13)
+        self.text("Tap a level to play it. Edit changes or deletes it.", 14, MUTED, midtop=(W // 2, 490))
+        if pages > 1:
+            self.button((300, 540, 120, 44), "Previous",
+                        lambda: setattr(self, "my_page", (self.my_page - 1) % pages), size=15)
+            self.text(f"Page {self.my_page + 1} of {pages}", 15, center=(W // 2, 562))
+            self.button((604, 540, 120, 44), "Next",
+                        lambda: setattr(self, "my_page", (self.my_page + 1) % pages), size=15)
+
+    def create_level(self):
+        self.open_slot(self.free_slot())
+        self.autosave()
+        self.go("EDITOR")
 
     def draw_stats(self):
         self.text("Stats", 40, TEXT, "Bold", topleft=(64, 40))
@@ -670,7 +770,7 @@ class PhysicsGame:
     def draw_playing(self):
         level = self.level
         self.draw_field()
-        number = "" if self.level_index == -1 else f"{self.level_index + 1}. "
+        number = "" if self.level_index == -1 else f"{self.place(self.level_index)[1]}. "
         self.text(number + level["name"], 30, TEXT, "Bold", midleft=(16, 40))
         for i in range(level.get("lives", 3)):
             center = (486 + i * 24, 42)
@@ -679,7 +779,7 @@ class PhysicsGame:
             else:
                 pygame.draw.circle(self.screen, PANEL_HI, center, 9, 2)
         self.text("Lives", 12, MUTED, midbottom=(486 + (level.get("lives", 3) - 1) * 12, 28))
-        par = level.get("par")
+        par = level.get("par") if self.level_index >= 0 else self.cleared_par(level)
         for x, label, value in ((664, "Gravity changes", f"{self.changes} / {par}" if par else self.changes),
                                 (776, "Time", f"{self.level_time / FPS:.1f}s")):
             self.text(label, 12, MUTED, midbottom=(x, 28))
@@ -689,25 +789,25 @@ class PhysicsGame:
         live = self.state == "PLAYING"
         start = len(self.hot)
         self.button((840, 18, 168, 44), "Pause", lambda: self.go("PAUSED"))
-        self.text("Gravity", 14, MUTED, midtop=(924, 86))
+        self.text("Gravity", 14, MUTED, midbottom=(STICK_CENTER[0], STICK_CENTER[1] - STICK_RADIUS - 4))
         self.draw_stick()
         air = damping_to_air(self.space.damping)
-        self.text("Air thickness", 14, MUTED, midtop=(924, 318))
-        self.text(f"{round(air * 100)}%", 28, TEXT, "Bold", midtop=(924, 340))
-        meter = pygame.Rect(850, 392, 148, 14)
+        self.text("Air thickness", 14, MUTED, midtop=(924, 208))
+        self.text(f"{round(air * 100)}%", 28, TEXT, "Bold", midtop=(924, 230))
+        meter = pygame.Rect(850, 282, 148, 14)
         pygame.draw.rect(self.screen, PANEL, meter, border_radius=7)
         if air > 0.01:
             pygame.draw.rect(self.screen, MINT, (meter.x, meter.y, meter.w * air, meter.h), border_radius=7)
-        self.button((840, 424, 78, 52), "Less", "thinner")
-        self.button((930, 424, 78, 52), "More", "thicker")
-        self.button((840, 490, 168, 46), "Restart level", self.restart, size=16)
-        self.button((840, 546, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
+        self.button((840, 312, 78, 52), "Less", "thinner")
+        self.button((930, 312, 78, 52), "More", "thicker")
+        self.button((840, 86, 168, 46), "Restart level", self.restart, size=16)
+        self.button((840, 144, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
                     lambda: self.toggle("muted"), size=13)
-        self.button((930, 546, 78, 42), "Ghost", lambda: self.toggle("ghost_on"),
+        self.button((930, 144, 78, 42), "Ghost", lambda: self.toggle("ghost_on"),
                     active=self.save_data["ghost_on"] and self.ghost() is not None, size=13)
-        self.text("Drag or arrows: gravity", 12, MUTED, midtop=(924, 604))
-        self.text("W / S: air", 12, MUTED, midtop=(924, 624))
-        self.text("R: restart, Esc: pause", 12, MUTED, midtop=(924, 644))
+        self.text("Drag or arrows: gravity", 12, MUTED, midtop=(924, 620))
+        self.text("W / S: air", 12, MUTED, midtop=(924, 640))
+        self.text("R: restart, Esc: pause", 12, MUTED, midtop=(924, 660))
         if not live:
             del self.hot[start:]
 
@@ -723,6 +823,8 @@ class PhysicsGame:
                           for s in level.get('switches', [])]
             spots = [FIELD.bottom - 18 - pill.h, FIELD.top + 18,
                      FIELD.centery - pill.h // 2, FIELD.top + 390, FIELD.top + 120]
+            important += [pygame.Rect(z).move(FIELD.topleft) for z in level.get('zones', [])]
+            important += [pygame.Rect(h).move(FIELD.topleft) for h in level.get('hazards', [])]
             pill.centerx = FIELD.centerx
             pill.y = min(spots, key=lambda y: len(
                 pygame.Rect(pill.x, y, pill.w, pill.h).collidelistall(important)))
@@ -779,14 +881,12 @@ class PhysicsGame:
             self.text("Paused", 36, TEXT, "Bold", midtop=(cx, top + 60))
             choice(0, "Resume", lambda: self.go("PLAYING"), True)
             choice(1, "Restart level", self.restart)
-            choice(2, "All levels" if self.level_index >= 0 else "Back to editor",
-                   lambda: self.go("SELECT" if self.level_index >= 0 else "EDITOR"))
+            choice(2, self.exit_label(), self.leave_level)
         elif self.state == "LOST":
             self.text("Out of lives", 36, CORAL, "Bold", midtop=(cx, top + 60))
             self.text("The level restarts with full lives.", 15, MUTED, midtop=(cx, top + 118))
             choice(0, "Try again", self.restart, True)
-            choice(1, "All levels" if self.level_index >= 0 else "Back to editor",
-                   lambda: self.go("SELECT" if self.level_index >= 0 else "EDITOR"))
+            choice(1, self.exit_label(), self.leave_level)
         else:
             r = self.result
             self.text("Level cleared", 32, MINT, "Bold", midtop=(cx, top + 18))
@@ -803,116 +903,23 @@ class PhysicsGame:
                 if not last:
                     choice(2, "All levels", lambda: self.go("SELECT"))
             else:
-                choice(0, "Back to editor", lambda: self.go("EDITOR"), True)
+                choice(0, self.exit_label(), self.leave_level, True)
                 choice(1, "Play again", self.restart)
-
-    # --- Editor --------------------------------------------------------------
-    def editor_reset(self):
-        self.ed = {"walls": [], "hazards": [], "start": [100, 100], "goal": [600, 400, 80, 80]}
-        self.tool = "Wall"
-        self.drag = None
-        self.history = []
-
-    def editor_level(self):
-        return {"level_id": 999, "name": "Custom level", "difficulty": "custom", "lives": 3,
-                "start_pos": list(self.ed["start"]), "gravity_start": [0, 900],
-                "damping_start": 0.4, "goal_rect": list(self.ed["goal"]),
-                "walls": [list(r) for r in self.ed["walls"]],
-                "hazards": [list(r) for r in self.ed["hazards"]]}
-
-    def editor_save(self):
-        try:
-            with open(CUSTOM_LEVEL_FILE, "w") as f:
-                json.dump(self.editor_level(), f)
-            self.toast("Level saved")
-        except OSError:
-            self.toast("Couldn't save the level")
-
-    def editor_load(self):
-        data = self.read_json(CUSTOM_LEVEL_FILE, None)
-        if not data:
-            self.toast("No saved level yet")
-            return
-        self.ed = {"walls": data["walls"], "hazards": data["hazards"],
-                   "start": data["start_pos"], "goal": data["goal_rect"]}
-        self.history = []
-        self.toast("Level loaded")
-
-    def editor_undo(self):
-        if self.history:
-            self.ed = self.history.pop()
-
-    def editor_remember(self):
-        self.history.append({k: list(v) for k, v in self.ed.items()})
-
-    def editor_clear(self):
-        self.editor_remember()
-        self.ed = {"walls": [], "hazards": [], "start": [100, 100], "goal": [600, 400, 80, 80]}
-
-    def snapped(self, pos):
-        x = min(800, max(0, pos[0] - FIELD.x))
-        y = min(600, max(0, pos[1] - FIELD.y))
-        return round(x / 10) * 10, round(y / 10) * 10
-
-    def drag_rect(self):
-        (x1, y1), (x2, y2) = self.drag, self.snapped(pygame.mouse.get_pos())
-        return [min(x1, x2), min(y1, y2), abs(x1 - x2), abs(y1 - y2)]
-
-    def editor_press(self, pos):
-        if not FIELD.collidepoint(pos):
-            return
-        if self.tool == "Start":
-            self.editor_remember()
-            x, y = self.snapped(pos)
-            self.ed["start"] = [min(775, max(25, x)), min(575, max(25, y))]
-        else:
-            self.drag = self.snapped(pos)
-
-    def editor_release(self):
-        if not self.drag:
-            return
-        rect = self.drag_rect()
-        self.drag = None
-        if rect[2] > 0 and rect[3] > 0:
-            self.editor_remember()
-            if self.tool == "Goal":
-                self.ed["goal"] = rect
-            else:
-                self.ed["walls" if self.tool == "Wall" else "hazards"].append(rect)
-
-    def draw_editor(self):
-        self.text("Level editor", 30, TEXT, "Bold", midleft=(16, 40))
-        f = self.field
-        f.blit(self.field_bg, (0, 0))
-        for x in range(0, 800, 50):
-            pygame.draw.line(f, PANEL_HI, (x, 0), (x, 600))
-        for y in range(0, 600, 50):
-            pygame.draw.line(f, PANEL_HI, (0, y), (800, y))
-        self.draw_goal(f, pygame.Rect(self.ed["goal"]))
-        self.draw_walls(f, [pygame.Rect(r) for r in self.ed["walls"]])
-        self.draw_hazards(f, [pygame.Rect(r) for r in self.ed["hazards"]])
-        pygame.draw.rect(f, WALL_EDGE, (0, 0, 800, 600), 10)
-        self.draw_ball(f, self.ed["start"])
-        if self.drag:
-            pygame.draw.rect(f, TEXT, self.drag_rect(), 2)
-        self.screen.blit(f, FIELD)
-
-        for i, name in enumerate(("Wall", "Hazard", "Start", "Goal")):
-            self.button((840, 80 + i * 54, 168, 44), name,
-                        lambda n=name: setattr(self, "tool", n), active=self.tool == name)
-        actions = (("Test play", lambda: self.load_level(-1, self.editor_level())),
-                   ("Undo", self.editor_undo), ("Save", self.editor_save),
-                   ("Load", self.editor_load), ("Clear", self.editor_clear),
-                   ("Main menu", lambda: self.go("MENU")))
-        for i, (name, action) in enumerate(actions):
-            self.button((840, 316 + i * 54, 168, 44), name, action)
 
     # --- Main loop -----------------------------------------------------------
     def handle_events(self):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
+                # A close signal left over from the last run can arrive at launch.
+                if self.frame < 30:
+                    self.log("ignored a close request during startup")
+                    continue
                 self.running = False
+                return          # the window is gone, so touch nothing else
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                # A new touch ends any earlier one whose release never arrived.
+                self.held = None
+                self.stick_held = False
                 if self.state == "PLAYING" and math.dist(event.pos, STICK_CENTER) <= STICK_RADIUS:
                     self.stick_held = True
                     self.aim_stick(event.pos, True)
@@ -930,11 +937,13 @@ class PhysicsGame:
                         self.editor_press(event.pos)
             elif event.type == pygame.MOUSEMOTION and self.stick_held:
                 self.aim_stick(event.pos, False)
+            elif event.type == pygame.MOUSEMOTION and self.state == "EDITOR":
+                self.editor_move(event.pos)
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 self.held = None
                 self.stick_held = False
                 if self.state == "EDITOR":
-                    self.editor_release()
+                    self.editor_release(event.pos)
             elif event.type == pygame.KEYDOWN:
                 self.handle_key(event.key)
             elif event.type == pygame.KEYUP and event.key in KEY_DIRS:
@@ -955,7 +964,7 @@ class PhysicsGame:
         elif self.state == "PAUSED" and (enter or key == pygame.K_ESCAPE):
             self.go("PLAYING")
         elif self.state == "WON" and enter:
-            self.next_level() if self.level_index >= 0 else self.go("EDITOR")
+            self.next_level() if self.level_index >= 0 else self.leave_level()
         elif self.state == "LOST" and (enter or key == pygame.K_r):
             self.restart()
         elif self.state == "MENU" and enter:
@@ -996,14 +1005,47 @@ class PhysicsGame:
             pygame.draw.rect(self.screen, INK, pill, border_radius=20)
             self.text(self.message, 15, center=pill.center)
 
+    def log(self, line):
+        try:
+            with open(LOG_FILE, "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
     def run(self):
-        while self.running:
-            self.handle_events()
-            self.update()
-            self.draw()
-            pygame.display.flip()
-            self.clock.tick(FPS)
-        pygame.quit()
+        pygame.event.clear()      # drop anything queued by an earlier run
+        log = None
+        try:
+            log = open(LOG_FILE, "a")
+        except OSError:
+            pass
+        try:
+            while self.running:
+                # If the game stops responding for 5 seconds, record where it is stuck.
+                if log and self.frame % 60 == 0:
+                    faulthandler.dump_traceback_later(5, file=log)
+                started = time.monotonic()
+                self.handle_events()
+                if not self.running:
+                    break
+                self.update()
+                self.draw()
+                pygame.display.flip()
+                took = time.monotonic() - started
+                if log and took > 0.5:
+                    log.write(f"slow frame: {took:.1f}s on {self.state}\n")
+                    log.flush()
+                self.clock.tick(FPS)
+        except Exception:
+            if log:
+                traceback.print_exc(file=log)
+            raise
+        finally:
+            # Always shut down, so the next run starts from a clean state.
+            faulthandler.cancel_dump_traceback_later()
+            if log:
+                log.close()
+            pygame.quit()
 
 
 if __name__ == "__main__":
