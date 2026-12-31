@@ -1,5 +1,6 @@
 """Small synthesized sounds, so the game needs no audio files. Silent if audio fails."""
 import math
+import random
 from array import array
 
 import pygame
@@ -34,6 +35,9 @@ class Sounds:
             self.bank["bounce"] = self.make([(180, 620, 0.14)])
             self.bank["portal"] = self.make([(900, 300, 0.1), (300, 900, 0.1)])
             self.bank["gem"] = self.make([(1319, 1319, 0.05), (1760, 1760, 0.12)])
+            self.bank["break"] = self.noise(0.22)
+            self.bank["splash"] = self.noise(0.12)
+            self.bank["thud"] = self.make([(170, 60, 0.09)], volume=0.6)
             self.bank["death"] = self.make([(330, 70, 0.4)])
         except Exception:
             self.bank = {}
@@ -49,9 +53,23 @@ class Sounds:
                 samples.extend([value] * self.channels)
         return pygame.mixer.Sound(buffer=samples.tobytes())
 
+    def noise(self, seconds, volume=0.25):
+        """A short bright crackle, for breaking glass."""
+        rng, samples, count = random.Random(4), array("h"), int(self.rate * seconds)
+        for i in range(count):
+            value = int(32767 * volume * (1 - i / count) ** 2 * rng.uniform(-1, 1))
+            samples.extend([value] * self.channels)
+        return pygame.mixer.Sound(buffer=samples.tobytes())
+
     def play(self, name):
         if not self.muted and name in self.bank:
             self.bank[name].play()
+
+    def thud(self, strength):
+        """A bump that is louder the harder the hit (strength 0 to 1)."""
+        if "thud" in self.bank:
+            self.bank["thud"].set_volume(0.25 + 0.75 * strength)
+            self.play("thud")
 
     def gravity(self, angle):
         self.play(f"g{round(angle / (math.pi / 4)) % 8}")

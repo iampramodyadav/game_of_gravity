@@ -6,6 +6,40 @@ A physics-based puzzle game where you don't control the character—you control 
 ![Python Version](https://img.shields.io/badge/Python-3.8%2B-green)
 ![License](https://img.shields.io/badge/License-Proprietary-red)
 
+To add levels or change the code, read [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
+
+## Help when you're stuck
+
+- **Hint** marks the next move of one solution on the level. Tap again for the
+  move after. Other routes may work too.
+- **Watch** plays the whole solution, then hands the level back. If you have
+  already moved, tap twice, because it restarts the level.
+- **Checkpoints** are flags. Touch one and a lost life returns you there.
+  Restarting the level clears it.
+
+Built-in solutions and flags are stored in `routes.json.gz`. If a level in
+`levels.json` is changed, its help is hidden.
+
+## Making your own level with help in it
+
+1. Open the editor, tap **New**, and draw the walls, ball, goal and elements.
+2. Tap **Flag**, then tap open space where the ball will pass. Up to 3 flags.
+   **Erase** removes one.
+3. Tap **Test play** and win without using a checkpoint. That run becomes the
+   level's **Hint** and **Watch**. If you win again with fewer gravity changes,
+   the shorter run replaces it.
+4. Play it again: **Hint** and **Watch** are now beside the air buttons.
+5. Test each flag: touch it, lose a life on purpose, then finish from there.
+
+Changing the layout hides Hint and Watch until you win again. Moving or adding
+flags does not. Your solutions are kept in `my_routes.json.gz`.
+
+## Impact effects
+
+Balls squash and throw up dust when they hit something, hard hits shake the
+field, and a bump sounds louder the harder the hit. Screen shake can be turned
+off from the pause menu.
+
 ## 🎮 Game Concept
 
 **Second-Order Mechanics** - Instead of directly controlling the player ball, you manipulate the environment's physics constants:
@@ -17,7 +51,7 @@ This creates a unique puzzle experience where planning and physics understanding
 ## ✨ Features
 
 ### Core Gameplay
-- 🎯 **170 Levels**: 50 in order, 50 teamwork, 50 expert and 20 physics
+- 🎯 **220 Levels**: 50 in order, 50 teamwork, 50 expert, 65 physics and 5 master
 - 🔊 **Synthesized sound** (mute button in game)
 - 👻 **Ghost replay** of your fastest run on each level
 - 💀 **Lives System** with hazard-based respawning
@@ -61,7 +95,33 @@ Each level waits until you choose a direction, so you can plan first.
 
 ## 🧪 Physics Elements
 
-The **Physics** tab has 20 levels using these.
+The **Physics** tab has 65 levels using these.
+
+The **Master** tab has 5 very hard levels, each mixing almost every element.
+
+### How the Levels tab teaches
+Levels 1 to 4 cover gravity and air. From level 5, each element arrives in pairs
+of levels, an introduction and then practice: red blocks (5), portals (7), bounce
+pads (9), fans (11), doors (13), zero gravity (15), glass (17), crates (19),
+moving platforms (21), saws (23), magnets (25), water (27), seesaws (29), gates
+(31), pendulums (33), ball weights (35) and two balls (37). Levels 39 to 50 mix
+them. Teamwork and Expert add these elements from their level 6.
+
+`levels_previous.json` holds the level set from before this redesign. To go back,
+rename it to `levels.json`.
+
+The **Master** tab has 5 very hard levels, each mixing almost every element.
+
+### How the Levels tab teaches
+Levels 1 to 4 cover gravity and air. From level 5, each element arrives in pairs
+of levels, an introduction and then practice: red blocks (5), portals (7), bounce
+pads (9), fans (11), doors (13), zero gravity (15), glass (17), crates (19),
+moving platforms (21), saws (23), magnets (25), water (27), seesaws (29), gates
+(31), pendulums (33), ball weights (35) and two balls (37). Levels 39 to 50 mix
+them. Teamwork and Expert add these elements from their level 6.
+
+`levels_previous.json` holds the level set from before this redesign. To go back,
+rename it to `levels.json`.
 
 | Level key | Effect |
 |------|------|
@@ -69,6 +129,15 @@ The **Physics** tab has 20 levels using these.
 | `pads` `{rect, dir}` | Launches a ball in the arrow's direction |
 | `portals` `{a, b}` | Two-way teleport that keeps the ball's speed |
 | `gems` `[x, y]` | Optional collectibles; best count is saved |
+| `crates` `[x, y, size]` | Fall with gravity, press plates, block doors |
+| `glass` `[x, y, width, height]` | Breaks when hit fast enough |
+| `movers` `{rect, to, period}` | Platform that slides back and forth |
+| `saws` `{a, b, period}` | Deadly blade that slides between two points |
+| `weights` one per ball | `normal`, `heavy` or `light`; heavy resists wind and breaks glass at a lower speed |
+| `bars` `{kind, pivot, length, angle, swing}` | A `seesaw` (hinged in the middle) or `gate` (hinged at one end) |
+| `pendulums` `{pivot, length, angle}` | Spiked ball that swings with gravity and smashes glass |
+| `magnets` `{pos, radius, push}` | `push` 1 pulls, -1 pushes |
+| `water` `[x, y, width, height]` | Slows things; light balls and crates float |
 
 ## 🧩 Teamwork Mechanics
 
@@ -97,8 +166,17 @@ Make as many levels as you like with **New**, move between them with **< >**, an
 | Fan, Pad | Drag a rectangle; tap the tool again to turn it |
 | Portal | Tap one end, then the other |
 | Gem | Tap to place, up to 3 |
+| Crate | Tap to place |
+| Glass | Drag a rectangle |
+| Mover | Drag the platform, then tap where it travels to |
+| Saw | Tap one end, then the other |
+| Ball weight | With Ball chosen, tap a ball to cycle normal, heavy, light |
+| Magnet | Tap to place; tap the tool again to swap pull and push |
+| Water | Drag a rectangle |
+| Seesaw, Gate | Drag along the plank, or from the gate's hinge to its tip |
+| Pendulum | Drag from the hook to the spiked ball |
 | Erase | Tap an item to remove it |
-| Goals / Win / Plate / Start pull / Air / Lives | Level rules |
+| Level rules button | Goals, win condition, plate type, start pull, air and lives |
 
 **Test play** tries the level. Winning marks it *Cleared* and sets par. Saved levels appear under **All levels → My levels**.
 

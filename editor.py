@@ -5,21 +5,33 @@ import math
 
 import pygame
 
-from world import BALL_RADIUS, PORTAL_RADIUS, as_balls, circle_hits, inside
+from assist import draw_flag
+from world import (BAR_WIDTH, BALL_RADIUS, BOB_RADIUS, PORTAL_RADIUS, SAW_RADIUS, as_balls,
+                   bar_corners, bob_start, circle_hits, inside)
 
 CARDS = 8                  # level cards per page on the "My levels" tab
 MAX_BALLS = 3
 MAX_PLATES = 4
 PULLS = [("none", [0, 0]), ("down", [0, 900]), ("right", [900, 0]),
          ("up", [0, -900]), ("left", [-900, 0])]
-TOOLS = ["Wall", "Hazard", "Ball", "Goal", "Door", "Zone", "Fan", "Pad", "Portal", "Gem", "Erase"]
+TOOLS = ["Wall", "Hazard", "Ball", "Goal", "Door", "Zone", "Fan", "Pad", "Portal", "Gem",
+         "Crate", "Glass", "Mover", "Saw", "Magnet", "Water", "Seesaw", "Gate", "Pendulum",
+         "Flag", "Erase"]
+LINE_TOOLS = ("Seesaw", "Gate", "Pendulum")
+MAX_MAGNETS = 4
+MAX_BARS = 4
+MAX_PENDULUMS = 3
+WEIGHT_ORDER = ["normal", "heavy", "light"]
+MAX_CRATES = 6
+MAX_MOVING = 4
 TURNS = [("up", [0, -1]), ("right", [1, 0]), ("down", [0, 1]), ("left", [-1, 0])]
 MAX_GEMS = 3
+MAX_FLAGS = 3
 MAX_PORTALS = 3
 HELP = {
     "Wall": "Drag to draw a wall.",
     "Hazard": "Drag to draw a red hazard.",
-    "Ball": "Tap to add a ball. Drag a ball to move it. Up to 3.",
+    "Ball": "Tap to add. Drag to move. Tap a ball for heavy or light.",
     "Goal": "Drag to place the goal.",
     "Door": "Step 1 of 2: drag to draw the door.",
     "Zone": "Drag to draw a no-gravity zone.",
@@ -27,7 +39,17 @@ HELP = {
     "Fan": "Drag to draw wind. Tap Fan again to turn it",
     "Pad": "Drag a thin strip on a wall or floor. Tap Pad again to turn it",
     "Portal": "Tap to place one end of a portal pair.",
+    "Crate": "Tap to drop a crate.",
+    "Glass": "Drag to draw glass. Only a fast hit breaks it.",
+    "Mover": "Drag to draw a platform.",
+    "Saw": "Tap where the saw starts.",
+    "Magnet": "Tap to place. Tap Magnet again to swap pull and push",
+    "Water": "Drag to fill an area with water.",
+    "Seesaw": "Drag from one end of the plank to the other.",
+    "Gate": "Drag from the hinge to the tip.",
+    "Pendulum": "Drag from the hook to where the spiked ball hangs.",
     "Gem": "Tap to place a gem. Up to 3, all optional to collect.",
+    "Flag": "Tap to place a checkpoint where the ball will pass.",
 }
 
 
@@ -36,7 +58,9 @@ def blank_level(slot):
             "lives": 3, "start_pos": [[80, 80]], "gravity_start": [0, 900],
             "damping_start": 0.4, "goal_rect": [670, 460, 90, 90],
             "walls": [], "hazards": [], "switches": [], "zones": [],
-            "fans": [], "pads": [], "portals": [], "gems": []}
+            "fans": [], "pads": [], "portals": [], "gems": [],
+            "crates": [], "glass": [], "movers": [], "saws": [], "weights": [],
+            "magnets": [], "water": [], "bars": [], "pendulums": [], "flags": []}
 
 
 def tidy(level, slot):
@@ -69,6 +93,19 @@ def problems(level):
     for point in level.get("gems", []) + ends:
         if any(inside(point, r) for r in solid):
             return "A gem or portal is buried in a wall or door"
+    blades = [s["a"] for s in level.get("saws", [])]
+    for i, pos in enumerate(balls, 1):
+        if any(circle_hits(pos, [x - s / 2, y - s / 2, s, s]) for x, y, s in level.get("crates", [])):
+            return f"Ball {i} starts inside a crate"
+        if any(math.dist(pos, p) < BALL_RADIUS + SAW_RADIUS + 20 for p in blades):
+            return f"Ball {i} starts too close to a saw"
+        if any(circle_hits(pos, r) for r in level.get("glass", [])):
+            return f"Ball {i} starts inside glass"
+        if any(bar_distance(pos, b) < BALL_RADIUS for b in level.get("bars", [])):
+            return f"Ball {i} starts inside a seesaw or gate"
+        if any(math.dist(pos, bob_start(p)) < BALL_RADIUS + BOB_RADIUS + 20
+               for p in level.get("pendulums", [])):
+            return f"Ball {i} starts too close to a pendulum"
     for i, a in enumerate(balls):
         if any(math.dist(a, b) < BALL_RADIUS * 2 for b in balls[i + 1:]):
             return "Two balls overlap"
@@ -76,6 +113,35 @@ def problems(level):
         if max(level["goal_rect"][2:]) < 30 * (len(balls) - 1) + 10:
             return "Make the goal bigger so every ball fits"
     return None
+
+
+def segment_distance(p, a, b):
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    t = max(0, min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy or 1)))
+    return math.dist(p, (ax + dx * t, ay + dy * t))
+
+
+def bar_distance(point, bar):
+    """How far a point is from the surface of a seesaw or gate."""
+    c = bar_corners(bar)
+    mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    return segment_distance(point, mid(c[0], c[3]), mid(c[1], c[2])) - BAR_WIDTH / 2
+
+
+def line_piece(tool, start, end):
+    """The seesaw, gate or pendulum described by a drag, or None if too short."""
+    length = math.dist(start, end)
+    if length < 50:
+        return None
+    angle = round(math.degrees(math.atan2(end[1] - start[1], end[0] - start[0])))
+    if tool == "Pendulum":
+        return {"pivot": list(start), "length": round(length), "angle": angle}
+    if tool == "Gate":
+        return {"kind": "gate", "pivot": list(start), "length": round(length),
+                "angle": angle, "swing": 95}
+    return {"kind": "seesaw", "pivot": [(start[0] + end[0]) // 2, (start[1] + end[1]) // 2],
+            "length": round(length), "angle": angle, "swing": 30}
 
 
 class Editor:
@@ -89,6 +155,7 @@ class Editor:
             data = {"slots": {"1": old}} if old else {"slots": {}}
         self.my_levels = {int(k): tidy(v, int(k)) for k, v in data.get("slots", {}).items()}
         self.tool = "Wall"
+        self.show_rules = False
         self.pointer = (0, 0)
         self.my_page = 0
         self.open_slot(min(self.my_levels, default=1))
@@ -129,6 +196,7 @@ class Editor:
             gone = self.slot
             del self.my_levels[gone]
             self.ghosts.pop(str(1000 + gone), None)
+            self.forget_recording(1000 + gone)
             self.write_my_levels()
             earlier = [n for n in self.my_levels if n < gone]
             self.open_slot(max(earlier) if earlier else min(self.my_levels, default=1))
@@ -137,7 +205,11 @@ class Editor:
     def cancel_drawing(self):
         self.drag = None
         self.portal = None     # first end, waiting for the second
+        self.track = None      # platform or saw start, waiting for where it travels
+        self.press_spot = None
         self.turn = 0          # which way the next fan or pad points
+        self.magnet_push = 1   # 1 pulls, -1 pushes
+        self.line = None       # start of a seesaw, gate or pendulum being dragged
         self.moving = None
         self.door = None       # drawn, waiting for its plate
         self.plate_hold = False
@@ -146,12 +218,15 @@ class Editor:
     def choose_tool(self, name):
         if name == self.tool and name in ("Fan", "Pad"):
             self.turn = (self.turn + 1) % len(TURNS)
+        elif name == self.tool == "Magnet":
+            self.magnet_push = -self.magnet_push
         elif name != self.tool:
             self.turn = 0
-        self.portal = None
+            self.magnet_push = 1
+        self.portal = self.track = None
         self.tool = name
         self.confirm_delete = False
-        self.drag = self.door = None
+        self.drag = self.door = self.line = None
 
     # --- Saving ----------------------------------------------------------------
     def write_my_levels(self):
@@ -219,6 +294,8 @@ class Editor:
         return level.get("par") if level.get("cleared") == self.layout_id(level) else None
 
     # --- Settings --------------------------------------------------------------
+    def toggle_rules(self):
+        self.show_rules = not self.show_rules
     def toggle_goals(self):
         self.remember()
         if self.draft.pop("goals", None) is None:
@@ -272,6 +349,30 @@ class Editor:
                 self.toast(f"{MAX_GEMS} gems is the limit")
             else:
                 self.change("gems", self.draft["gems"] + [self.ball_spot(self.snapped(pos))])
+        elif self.tool == "Flag":
+            spot = self.ball_spot(self.snapped(pos))
+            if len(self.draft["flags"]) >= MAX_FLAGS:
+                self.toast(f"{MAX_FLAGS} flags is the limit")
+            elif any(inside(spot, r) for r in self.draft["walls"] + self.draft["hazards"]):
+                self.toast("Put the flag in open space")
+            else:
+                self.change("flags", self.draft["flags"] + [spot])
+        elif self.tool == "Crate":
+            if len(self.draft["crates"]) >= MAX_CRATES:
+                self.toast(f"{MAX_CRATES} crates is the limit")
+            else:
+                x, y = self.ball_spot(self.snapped(pos))
+                self.change("crates", self.draft["crates"] + [[x, y, 44]])
+        elif self.tool == "Magnet":
+            if len(self.draft["magnets"]) >= MAX_MAGNETS:
+                self.toast(f"{MAX_MAGNETS} magnets is the limit")
+            else:
+                magnet = {"pos": list(self.snapped(pos)), "radius": 140, "push": self.magnet_push}
+                self.change("magnets", self.draft["magnets"] + [magnet])
+        elif self.tool in LINE_TOOLS:
+            self.line = self.snapped(pos)
+        elif self.tool == "Saw" or (self.tool == "Mover" and self.track is not None):
+            self.place_track(self.snapped(pos))
         elif self.tool == "Portal":
             self.place_portal(self.ball_spot(self.snapped(pos)))
         elif self.tool == "Ball":
@@ -279,6 +380,7 @@ class Editor:
             if found is not None:
                 self.remember()
                 self.moving = found
+                self.press_spot = self.snapped(pos)
             else:
                 self.add_ball(self.ball_spot(self.snapped(pos)))
         else:
@@ -292,17 +394,37 @@ class Editor:
     def editor_release(self, pos):
         self.pointer = pos
         if self.moving is not None:
+            if self.snapped(pos) == self.press_spot:      # a tap changes the weight
+                self.cycle_weight(self.moving)
             self.moving = None
             self.autosave()
+        if self.line is not None:
+            start, self.line = self.line, None
+            key, limit = (("pendulums", MAX_PENDULUMS) if self.tool == "Pendulum"
+                          else ("bars", MAX_BARS))
+            piece = line_piece(self.tool, start, self.snapped(pos))
+            if piece is None:
+                self.toast("Drag a bit further")
+            elif len(self.draft[key]) >= limit:
+                self.toast(f"{limit} of those is the limit")
+            else:
+                self.change(key, self.draft[key] + [piece])
         if not self.drag:
             return
         rect = self.drag_rect()
         self.drag = None
         if rect[2] < 10 or rect[3] < 10:
             return
-        if self.tool in ("Wall", "Hazard", "Zone"):
-            key = {"Wall": "walls", "Hazard": "hazards", "Zone": "zones"}[self.tool]
+        if self.tool in ("Wall", "Hazard", "Zone", "Water"):
+            key = {"Wall": "walls", "Hazard": "hazards", "Zone": "zones", "Water": "water"}[self.tool]
             self.change(key, self.draft[key] + [rect])
+        elif self.tool == "Glass":
+            self.change("glass", self.draft["glass"] + [rect])
+        elif self.tool == "Mover":
+            if len(self.draft["movers"]) >= MAX_MOVING:
+                self.toast(f"{MAX_MOVING} platforms is the limit")
+            else:
+                self.track = rect
         elif self.tool in ("Fan", "Pad"):
             key = "fans" if self.tool == "Fan" else "pads"
             piece = {"rect": rect, "dir": TURNS[self.turn][1]}
@@ -328,6 +450,30 @@ class Editor:
                 switch = {"plate": rect, "door": self.door, "hold": self.plate_hold}
                 self.door = None
                 self.change("switches", self.draft["switches"] + [switch])
+
+    def cycle_weight(self, i):
+        weights = list(self.draft["weights"])
+        weights += ["normal"] * (len(self.draft["start_pos"]) - len(weights))
+        weights[i] = WEIGHT_ORDER[(WEIGHT_ORDER.index(weights[i]) + 1) % 3]
+        self.draft["weights"] = weights
+        self.toast(f"Ball {i + 1} is {weights[i]}")
+
+    def place_track(self, point):
+        """Second tap for a platform, or first and second taps for a saw."""
+        if self.tool == "Mover":
+            x, y, w, h = self.track
+            to = [min(790 - w, max(10, point[0] - w // 2)), min(590 - h, max(10, point[1] - h // 2))]
+            mover = {"rect": self.track, "to": to, "period": 4}
+            self.track = None
+            self.change("movers", self.draft["movers"] + [mover])
+        elif len(self.draft["saws"]) >= MAX_MOVING and self.track is None:
+            self.toast(f"{MAX_MOVING} saws is the limit")
+        elif self.track is None:
+            self.track = self.ball_spot(point)
+        else:
+            saw = {"a": self.track, "b": self.ball_spot(point), "period": 3}
+            self.track = None
+            self.change("saws", self.draft["saws"] + [saw])
 
     def place_portal(self, spot):
         if len(self.draft["portals"]) >= MAX_PORTALS:
@@ -360,12 +506,54 @@ class Editor:
                 return
             self.remember()
             del self.draft["start_pos"][ball]
+            if ball < len(self.draft["weights"]):
+                del self.draft["weights"][ball]
             if self.draft.get("goals"):
                 del self.draft["goals"][ball]
                 self.draft["goal_rect"] = self.draft["goals"][0]
             self.goal_ball = 0
             self.autosave()
             return
+        flags = self.draft["flags"]
+        for i, flag in enumerate(flags):
+            if math.dist(local, flag) <= 20:
+                self.change("flags", flags[:i] + flags[i + 1:])
+                return
+        magnets = self.draft["magnets"]
+        for i, magnet in enumerate(magnets):
+            if math.dist(local, magnet["pos"]) <= 22:
+                self.change("magnets", magnets[:i] + magnets[i + 1:])
+                return
+        swings = self.draft["pendulums"]
+        for i, swing in enumerate(swings):
+            if min(math.dist(local, bob_start(swing)), math.dist(local, swing["pivot"])) <= 24:
+                self.change("pendulums", swings[:i] + swings[i + 1:])
+                return
+        bars = self.draft["bars"]
+        for i, bar in enumerate(bars):
+            if bar_distance(local, bar) <= 8:
+                self.change("bars", bars[:i] + bars[i + 1:])
+                return
+        crates = self.draft["crates"]
+        for i, (x, y, size) in reversed(list(enumerate(crates))):
+            if inside(local, [x - size / 2, y - size / 2, size, size]):
+                self.change("crates", crates[:i] + crates[i + 1:])
+                return
+        saws = self.draft["saws"]
+        for i, saw in enumerate(saws):
+            if min(math.dist(local, saw["a"]), math.dist(local, saw["b"])) <= SAW_RADIUS:
+                self.change("saws", saws[:i] + saws[i + 1:])
+                return
+        movers = self.draft["movers"]
+        for i, m in enumerate(movers):
+            if inside(local, m["rect"]):
+                self.change("movers", movers[:i] + movers[i + 1:])
+                return
+        glass = self.draft["glass"]
+        for i, pane in enumerate(glass):
+            if inside(local, pane):
+                self.change("glass", glass[:i] + glass[i + 1:])
+                return
         gems = self.draft["gems"]
         for i, gem in enumerate(gems):
             if math.dist(local, gem) <= 20:
@@ -389,7 +577,7 @@ class Editor:
             if inside(local, switches[i]["plate"]) or inside(local, switches[i]["door"]):
                 self.change("switches", switches[:i] + switches[i + 1:])
                 return
-        for key in ("hazards", "walls", "zones"):
+        for key in ("hazards", "walls", "water", "zones"):
             items = self.draft[key]
             for i in reversed(range(len(items))):
                 if inside(local, items[i]):
@@ -419,46 +607,52 @@ class Editor:
 
         self.draw_editor_field()
 
-        for i, name in enumerate(TOOLS):
-            x, y, w = 840 + (i % 3) * 57, 80 + (i // 3) * 42, 54
-            if name == "Erase":
-                w = 111
-            self.button((x, y, w, 36), name, lambda n=name: self.choose_tool(n),
-                        active=self.tool == name, size=12)
-
         separate = bool(draft.get("goals"))
-        together = bool(draft.get("together"))
-        pull = next((n for n, v in PULLS if v == draft["gravity_start"]), "custom")
-        rows = [("Goals: one each" if separate else "Goals: shared", self.toggle_goals),
-                ("Win: all at once" if together else "Win: one by one",
-                 lambda: self.change("together", None if together else True)),
-                ("Plate: hold to open" if self.plate_hold else "Plate: stays open",
-                 lambda: setattr(self, "plate_hold", not self.plate_hold)),
-                (f"Start pull: {pull}", self.next_pull)]
-        for i, (label, action) in enumerate(rows):
-            self.button((840, 258 + i * 40, 168, 34), label, action, size=13)
-        air = math.log(max(draft["damping_start"], 0.02)) / math.log(0.02)
-        self.stepper(424, f"Air {round(air * 100)}%", lambda: self.step_air(-1), lambda: self.step_air(1))
-        lives = draft["lives"]
-        self.stepper(464, f"Lives {lives}", lambda: self.step_lives(-1), lambda: self.step_lives(1))
-
-        if separate and self.tool == "Goal":
-            self.text("Place goal for ball", 12, center=(924, 520))
-            count = len(draft["start_pos"])
-            self.goal_ball = min(self.goal_ball, count - 1)
-            for i in range(count):
-                center = (924 + (i - (count - 1) / 2) * 50, 552)
-                rect = pygame.Rect(0, 0, 42, 36)
-                rect.center = center
-                self.button(rect, "", lambda i=i: setattr(self, "goal_ball", i),
-                            active=i == self.goal_ball)
-                self.draw_ball(self.screen, center, 11, colors[i])
-                if i == self.goal_ball:
-                    pygame.draw.circle(self.screen, (20, 22, 56), center, 12, 2)
+        if not self.show_rules:
+            for i, name in enumerate(TOOLS):
+                x, y = 840 + (i % 3) * 57, 80 + (i // 3) * 46
+                self.button((x, y, 54, 40), name, lambda n=name: self.choose_tool(n),
+                            active=self.tool == name, size=10 if len(name) > 7 else 11 if len(name) > 6 else 12)
+            if separate and self.tool == "Goal":
+                self.text("Place goal for ball", 12, center=(924, 552))
+                count = len(draft["start_pos"])
+                self.goal_ball = min(self.goal_ball, count - 1)
+                for i in range(count):
+                    center = (924 + (i - (count - 1) / 2) * 50, 584)
+                    rect = pygame.Rect(0, 0, 42, 36)
+                    rect.center = center
+                    self.button(rect, "", lambda i=i: setattr(self, "goal_ball", i),
+                                active=i == self.goal_ball)
+                    self.draw_ball(self.screen, center, 11, colors[i])
+                    if i == self.goal_ball:
+                        pygame.draw.circle(self.screen, (20, 22, 56), center, 12, 2)
+        else:
+            together = bool(draft.get("together"))
+            pull = next((n for n, v in PULLS if v == draft["gravity_start"]), "custom")
+            rows = [("Goals: one each" if separate else "Goals: shared", self.toggle_goals),
+                    ("Win: all at once" if together else "Win: one by one",
+                     lambda: self.change("together", None if together else True)),
+                    ("Plate: hold to open" if self.plate_hold else "Plate: stays open",
+                     lambda: setattr(self, "plate_hold", not self.plate_hold)),
+                    (f"Start pull: {pull}", self.next_pull)]
+            for i, (label, action) in enumerate(rows):
+                self.button((840, 96 + i * 48, 168, 40), label, action, size=13)
+            air = math.log(max(draft["damping_start"], 0.02)) / math.log(0.02)
+            self.stepper(300, f"Air {round(air * 100)}%", lambda: self.step_air(-1), lambda: self.step_air(1))
+            lives = draft["lives"]
+            self.stepper(348, f"Lives {lives}", lambda: self.step_lives(-1), lambda: self.step_lives(1))
+        self.button((840, 640, 168, 40), "Back to tools" if self.show_rules else "Level rules",
+                    self.toggle_rules, size=14)
 
         help_text = HELP[self.tool]
+        if self.tool == "Mover" and self.track is not None:
+            help_text = "Now tap where the platform travels to."
+        if self.tool == "Saw" and self.track is not None:
+            help_text = "Now tap the other end. Tap the same spot to keep it still."
         if self.tool in ("Fan", "Pad"):
             help_text += f". Now: {TURNS[self.turn][0]}"
+        if self.tool == "Magnet":
+            help_text += f". Now: {'pull' if self.magnet_push > 0 else 'push'}"
         if self.tool == "Portal" and self.portal is not None:
             help_text = "Now tap where the other end goes."
         if self.tool == "Door" and self.door is not None:
@@ -479,9 +673,14 @@ class Editor:
             pygame.draw.line(f, (58, 64, 138), (0, y), (800, y))
         self.draw_zones(f, draft["zones"])
         self.draw_fans(f, draft["fans"])
+        self.draw_water(f, draft["water"])
+        self.draw_magnets(f, draft["magnets"])
         for rect, color in self.goal_list(draft):
             self.draw_goal(f, rect, color)
         self.draw_walls(f, [pygame.Rect(r) for r in draft["walls"]])
+        self.draw_bars(f, draft["bars"], [0] * len(draft["bars"]))
+        self.draw_glass(f, draft["glass"], [])
+        self.draw_movers(f, draft["movers"], [pygame.Rect(m["rect"]) for m in draft["movers"]])
         self.draw_switches(f, draft["switches"], [False] * len(draft["switches"]))
         self.draw_hazards(f, [pygame.Rect(r) for r in draft["hazards"]])
         self.draw_pads(f, draft["pads"])
@@ -491,8 +690,23 @@ class Editor:
         if self.portal:
             pygame.draw.circle(f, (255, 150, 210), self.portal, PORTAL_RADIUS, 2)
         pygame.draw.rect(f, (132, 140, 204), (0, 0, 800, 600), 10)
+        for x, y, size in draft["crates"]:
+            self.draw_crate(f, x, y, size)
+        self.draw_saws(f, draft["saws"], [s["a"] for s in draft["saws"]])
+        self.draw_pendulums(f, draft["pendulums"], [bob_start(p) for p in draft["pendulums"]])
+        for pos in draft["flags"]:
+            draw_flag(f, pos, (90, 240, 190))
+        if self.line is not None:
+            pygame.draw.line(f, (244, 245, 255), self.line, self.snapped(self.pointer), 3)
         for i, pos in enumerate(draft["start_pos"]):
             self.draw_ball(f, pos, color=self.ball_colors[i])
+            if i < len(draft["weights"]):
+                self.draw_weight(f, pos, draft["weights"][i])
+        if self.track is not None:
+            if self.tool == "Mover":
+                pygame.draw.rect(f, (255, 200, 87), self.track, 2)
+            else:
+                pygame.draw.circle(f, (255, 93, 115), self.track, SAW_RADIUS, 2)
         if self.door:
             pygame.draw.rect(f, (255, 160, 90), self.door, 3, border_radius=5)
         if self.drag:

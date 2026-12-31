@@ -11,9 +11,11 @@ import warnings
 
 import pygame
 
+from assist import Assist
 from editor import CARDS, Editor
 from sound import Sounds
-from world import BALL_RADIUS, FPS, GEM_RADIUS, PORTAL_RADIUS, World, as_balls
+from world import (BALL_RADIUS, FPS, GEM_RADIUS, PORTAL_RADIUS, SAW_RADIUS, BOB_RADIUS, bar_corners, bob_start, World, as_balls,
+                   saw_positions)
 
 # --- Configuration -----------------------------------------------------------
 W, H = 1024, 700                       # logical canvas, scaled to any screen
@@ -30,14 +32,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LEVEL_FILE = os.path.join(HERE, "levels.json")
 SAVE_FILE = os.path.join(HERE, "save_data.json")
 CUSTOM_LEVEL_FILE = os.path.join(HERE, "custom_level.json")
+ROUTES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "routes.json.gz")
 MY_LEVELS_FILE = os.path.join(HERE, "my_levels.json")
+MY_ROUTES_FILE = os.path.join(HERE, "my_routes.json.gz")
 LOG_FILE = os.path.join(HERE, "problem_log.txt")
 # Shown on devices without GPU scaling, such as Juno on iPad. Nothing is wrong.
 warnings.filterwarnings("ignore", message="no fast renderer available")
 GHOST_FILE = os.path.join(HERE, "ghosts.json")
 SAVE_VERSION = 2
 CAMPAIGN = 50                          # these unlock in order; later ones are open
-PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150), ("Physics", 150, 200)]
+PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150), ("Physics", 150, 215), ("Master", 215, 250)]
 PER_SCREEN = 20
 BALL_COLORS = [(255, 200, 87), (108, 196, 255), (224, 140, 255)]
 REDESIGNED = {3, 4, 7, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20}
@@ -61,7 +65,8 @@ ARROWS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 KEY_DIRS = {pygame.K_UP: "up", pygame.K_DOWN: "down",
             pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}
 TIERS = {"easy": MINT, "medium": AMBER, "hard": (255, 145, 90), "insane": CORAL,
-         "expert": (224, 140, 255), "physics": (90, 220, 240)}
+         "expert": (224, 140, 255), "physics": (90, 220, 240),
+         "master": (255, 90, 90)}
 
 
 def damping_to_air(damping):
@@ -98,7 +103,13 @@ class Particle:
                            (int(self.x), int(self.y)), max(1, int(self.size * t)))
 
 
-class PhysicsGame(Editor):
+# Speed (px/s) a ball must change by in one frame to count as a hit
+HIT_SOFT = 170      # squash and a quiet thud
+HIT_DUST = 320      # also throws up dust
+HIT_SHAKE = 520     # also shakes the field
+
+
+class PhysicsGame(Editor, Assist):
     field_rect = FIELD
     ball_colors = BALL_COLORS
 
@@ -113,6 +124,7 @@ class PhysicsGame(Editor):
         self.clock = pygame.time.Clock()
         self.fonts = {}
         self.levels = self.read_json(LEVEL_FILE, [])
+        self.shake = 0.0
         self.load_save_data()
         self.unlock_after_cleared()
         self.sounds = Sounds()
@@ -137,6 +149,7 @@ class PhysicsGame(Editor):
         self.custom_slot, self.custom_from = 1, "EDITOR"
         self.editor_init(MY_LEVELS_FILE, CUSTOM_LEVEL_FILE)
         self.demo_reset()
+        self.assist_init(ROUTES_FILE, MY_ROUTES_FILE)
 
     # --- Files ---------------------------------------------------------------
     @staticmethod
@@ -150,7 +163,7 @@ class PhysicsGame(Editor):
     def load_save_data(self):
         blank = {"version": SAVE_VERSION, "unlocked_levels": 1, "level_scores": {},
                  "level_stars": {}, "total_time": 0, "total_deaths": 0,
-                 "muted": False, "ghost_on": True}
+                 "muted": False, "ghost_on": True, "shake": True}
         data = self.read_json(SAVE_FILE, None)
         if data is None:
             self.save_data = blank
@@ -202,6 +215,7 @@ class PhysicsGame(Editor):
         self.changes = 0
         self.deaths_here = 0
         self.spawn()
+        self.assist_reset()
 
     def spawn(self):
         """Put the ball back at the start. Lives and time carry over."""
@@ -218,10 +232,15 @@ class PhysicsGame(Editor):
         self.hazards = [pygame.Rect(h) for h in data.get("hazards", [])]
         self.balls = self.world.balls
         self.run = []          # this run's path, kept as the ghost if it is the fastest
+        self.record_reset()
         self.run_frames = 0
         self.trails = [[] for _ in self.balls]
         self.particles = []
+        self.squash = [[0.0, 0.0] for _ in self.balls]     # amount, angle of the hit
+        self.hit_wait = [0] * len(self.balls)
+        self.shake = 0.0
         self.ready = True      # frozen until the player releases the ball
+        self.shattered = set()
         self.death_timer = 0
         self.held = None
         self.state = "PLAYING"
@@ -236,7 +255,7 @@ class PhysicsGame(Editor):
         One touch, drag or key press counts as one gravity change. A drag that
         swings more than 100 degrees past its last count counts again.
         """
-        if self.state != "PLAYING" or self.death_timer:
+        if self.state != "PLAYING" or self.death_timer or self.watch:
             return
         quarter = math.pi / 2
         nearest = round(angle / quarter) * quarter
@@ -282,6 +301,8 @@ class PhysicsGame(Editor):
             self.ready = False
 
     def change_air(self, amount):
+        if self.watch:
+            return
         air = damping_to_air(self.space.damping) + amount
         self.space.damping = air_to_damping(min(1.0, max(0.0, air)))
 
@@ -294,13 +315,21 @@ class PhysicsGame(Editor):
         if self.death_timer:
             self.death_timer -= 1
             if not self.death_timer:
-                if self.lives > 0:
+                if self.lives > 0 and self.checkpoint:
+                    self.return_to_checkpoint()
+                elif self.lives > 0:
                     self.spawn()
                 else:
                     self.state = "LOST"
             return
+        if self.watch_armed:
+            self.watch_armed -= 1
+        if self.watch:
+            self.watch_tick()
+            return
         if self.ready:
             return
+        before = [tuple(body.velocity) for body in self.balls]
         events = self.world.step()
         self.level_time += 1
         self.run_frames += 1
@@ -309,15 +338,86 @@ class PhysicsGame(Editor):
         for body, trail in zip(self.balls, self.trails):
             trail.append(tuple(body.position))
             del trail[:-18]
+        self.record_step(events)
         if "dead" in events:
             self.die()
+            self.shake = 9.0
             return
-        for event in ("bounce", "portal", "gem", "dock", "switch"):
+        self.impacts(before, events)
+        if "break" in events:
+            self.shards()
+            self.shake = max(self.shake, 6.0)
+        for event in ("splash", "break", "bounce", "portal", "gem", "dock", "switch"):
             if event in events:
                 self.sounds.play(event)
         if "won" in events:
             self.sounds.play("goal")
             self.win()
+        else:
+            self.check_flags()
+
+    def impacts(self, before, events):
+        """Squash, dust, shake and thud for balls that just hit something.
+
+        This only reads the physics, so levels and ghosts play exactly as before.
+        """
+        hardest = 0
+        for i, body in enumerate(self.balls):
+            self.squash[i][0] *= 0.72
+            self.hit_wait[i] = max(0, self.hit_wait[i] - 1)
+            if self.world.docked[i]:
+                continue
+            dx = body.velocity.x - before[i][0]
+            dy = body.velocity.y - before[i][1]
+            hit = math.hypot(dx, dy)
+            if hit < HIT_SOFT or self.hit_wait[i]:
+                continue
+            self.hit_wait[i] = 6
+            hardest = max(hardest, hit)
+            nx, ny = dx / hit, dy / hit          # away from the thing that was hit
+            self.squash[i] = [min(0.36, hit / 2000), math.atan2(ny, nx)]
+            if hit > HIT_DUST:
+                x = body.position.x - nx * BALL_RADIUS
+                y = body.position.y - ny * BALL_RADIUS
+                for _ in range(min(12, int(hit / 70))):
+                    along = random.uniform(-3, 3)
+                    out = random.uniform(0.3, 1.6)
+                    self.particles.append(Particle(x, y, -ny * along + nx * out,
+                                                   nx * along + ny * out,
+                                                   mix(BALL_COLORS[i], TEXT, 0.5), 20, 3))
+            if hit > HIT_SHAKE:
+                self.shake = max(self.shake, min(7.0, 2 + (hit - HIT_SHAKE) / 110))
+        if hardest and "bounce" not in events:   # pads already make their own sound
+            self.sounds.thud(min(1.0, (hardest - HIT_SOFT) / 600))
+
+    def draw_squashed(self, surface, pos, squash, color):
+        """A ball flattened against whatever it just hit."""
+        amount, angle = squash
+        if amount < 0.04:
+            self.draw_ball(surface, pos, color=color)
+            return
+        size = BALL_RADIUS * 2 + 4
+        ball = pygame.Surface((size, size), pygame.SRCALPHA)
+        self.draw_ball(ball, (size // 2, size // 2), color=color)
+        turned = pygame.transform.rotate(ball, math.degrees(angle))   # hit axis to x
+        w, h = turned.get_size()
+        flat = pygame.transform.smoothscale(
+            turned, (max(1, round(w * (1 - amount))), round(h * (1 + amount * 0.6))))
+        shape = pygame.transform.rotate(flat, -math.degrees(angle))
+        centre = (pos[0] - math.cos(angle) * BALL_RADIUS * amount,    # stay touching
+                  pos[1] - math.sin(angle) * BALL_RADIUS * amount)
+        surface.blit(shape, shape.get_rect(center=(round(centre[0]), round(centre[1]))))
+
+    def shards(self):
+        """Glass pieces fly from any pane broken this frame."""
+        for n, rect in enumerate(self.world.glass):
+            if self.world.broken[n] and n not in self.shattered:
+                self.shattered.add(n)
+                x, y, w, h = rect
+                for _ in range(36):
+                    self.particles.append(Particle(
+                        random.uniform(x, x + w), random.uniform(y, y + h),
+                        random.uniform(-4, 4), random.uniform(-4, 4), (190, 235, 255), 35, 4))
 
     def die(self):
         self.sounds.play("death")
@@ -357,6 +457,7 @@ class PhysicsGame(Editor):
             self.save_game()
         else:
             self.mark_cleared()
+            self.keep_recording()
             self.keep_ghost(str(self.level["level_id"]))
         self.state = "WON"
 
@@ -366,7 +467,9 @@ class PhysicsGame(Editor):
         keys = ("start_pos", "gravity_start", "damping_start", "goal_rect", "goals",
                 "together", "walls", "hazards", "switches", "zones")
         # Newer elements only count when used, so older ghosts and records stay valid.
-        extra = [[k, level[k]] for k in ("fans", "pads", "portals", "gems") if level.get(k)]
+        extra = [[k, level[k]] for k in ("fans", "pads", "portals", "gems", "crates", "glass", "movers",
+                                        "saws", "weights", "magnets",
+                                        "water", "bars", "pendulums") if level.get(k)]
         text = json.dumps([level.get(k) for k in keys] + extra)
         return hashlib.md5(text.encode()).hexdigest()[:10]
 
@@ -600,6 +703,120 @@ class PhysicsGame(Editor):
                                      (x + math.cos(a) * 6, y + math.sin(a) * 6),
                                      (x + math.cos(a + 0.9) * 18, y + math.sin(a + 0.9) * 18), 3)
 
+    def draw_crate(self, surface, x, y, size, angle=0.0):
+        half = size / 2
+        c, s = math.cos(angle), math.sin(angle)
+        points = [(x + dx * c - dy * s, y + dx * s + dy * c)
+                  for dx, dy in ((-half, -half), (half, -half), (half, half), (-half, half))]
+        pygame.draw.polygon(surface, (184, 128, 82), points)
+        pygame.draw.line(surface, (130, 84, 56), points[0], points[2], 4)
+        pygame.draw.line(surface, (130, 84, 56), points[1], points[3], 4)
+        pygame.draw.polygon(surface, (226, 176, 120), points, 4)
+
+    def draw_glass(self, surface, panes, broken):
+        for n, pane in enumerate(panes):
+            r = pygame.Rect(pane)
+            if n < len(broken) and broken[n]:
+                pygame.draw.rect(surface, mix(FIELD_TOP, (190, 235, 255), 0.25), r, 1)
+                continue
+            pygame.draw.rect(surface, mix(FIELD_TOP, (170, 225, 255), 0.5), r)
+            pygame.draw.rect(surface, (210, 245, 255), r, 2)
+            old = surface.get_clip()
+            surface.set_clip(r.clip(old))
+            for k in range(0, r.w + r.h, 34):
+                pygame.draw.line(surface, (235, 252, 255), (r.x + k, r.y), (r.x + k - 16, r.y + 16), 2)
+            surface.set_clip(old)
+
+    def draw_movers(self, surface, movers, rects):
+        """rects: where each platform is now."""
+        for mover, rect in zip(movers, rects):
+            x, y, w, h = mover["rect"]
+            start = (x + w // 2, y + h // 2)
+            end = (mover["to"][0] + w // 2, mover["to"][1] + h // 2)
+            pygame.draw.line(surface, mix(FIELD_TOP, AMBER, 0.35), start, end, 3)
+            pygame.draw.circle(surface, mix(FIELD_TOP, AMBER, 0.6), end, 5)
+            pygame.draw.rect(surface, WALL_EDGE, rect, border_radius=6)
+            pygame.draw.rect(surface, AMBER, rect, 3, border_radius=6)
+
+    def draw_water(self, surface, pools):
+        for pool in pools:
+            r = pygame.Rect(pool)
+            layer = pygame.Surface(r.size, pygame.SRCALPHA)
+            layer.fill((60, 150, 255, 80))
+            for row in range(8, r.h, 34):
+                points = [(x, row + math.sin((x + self.frame * 1.5 + row * 3) / 14) * 4)
+                          for x in range(0, r.w + 8, 8)]
+                pygame.draw.lines(layer, (170, 215, 255, 110), False, points, 2)
+            surface.blit(layer, r.topleft)
+            pygame.draw.line(surface, (150, 205, 255), r.topleft, (r.right - 1, r.top), 3)
+
+    def draw_magnets(self, surface, magnets):
+        for magnet in magnets:
+            x, y = magnet["pos"]
+            pulls = magnet["push"] > 0
+            color = (255, 110, 130) if pulls else (110, 185, 255)
+            radius = magnet["radius"]
+            pygame.draw.circle(surface, mix(FIELD_TOP, color, 0.3), (x, y), radius, 1)
+            for k in range(3):       # rings run inwards to pull, outwards to push
+                t = (self.frame / 70 + k / 3) % 1
+                size = radius * ((1 - t) if pulls else t)
+                if size > 16:
+                    pygame.draw.circle(surface, mix(FIELD_TOP, color, 0.45), (x, y), int(size), 2)
+            pygame.draw.circle(surface, color, (x, y), 15)
+            pygame.draw.circle(surface, INK, (x, y), 15, 2)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):   # arrows in or out
+                tip, base = (4, 11) if pulls else (12, 5)
+                pygame.draw.polygon(surface, INK, [
+                    (x + dx * tip, y + dy * tip),
+                    (x + dx * base - dy * 5, y + dy * base + dx * 5),
+                    (x + dx * base + dy * 5, y + dy * base - dx * 5)])
+
+    def draw_bars(self, surface, bars, angles):
+        for bar, turned in zip(bars, angles):
+            corners = bar_corners(bar, turned)
+            gate = bar["kind"] == "gate"
+            color = (196, 160, 255) if gate else (240, 200, 130)
+            pygame.draw.polygon(surface, color, corners)
+            pygame.draw.polygon(surface, mix(color, INK, 0.35), corners, 2)
+            x, y = bar["pivot"]
+            pygame.draw.circle(surface, INK, (x, y), 7)
+            pygame.draw.circle(surface, TEXT, (x, y), 3)
+
+    def draw_pendulums(self, surface, pendulums, bobs):
+        for swing, (x, y) in zip(pendulums, bobs):
+            pivot = swing["pivot"]
+            pygame.draw.line(surface, WALL_EDGE, pivot, (x, y), 4)
+            pygame.draw.circle(surface, INK, pivot, 8)
+            pygame.draw.circle(surface, WALL_EDGE, pivot, 8, 2)
+            spikes = []
+            for k in range(16):
+                a = k * math.tau / 16
+                r = BOB_RADIUS + 4 if k % 2 == 0 else BOB_RADIUS - 4
+                spikes.append((x + math.cos(a) * r, y + math.sin(a) * r))
+            pygame.draw.polygon(surface, CORAL, spikes)
+            pygame.draw.circle(surface, CORAL_DARK, (int(x), int(y)), 9)
+
+    def draw_saws(self, surface, saws, positions):
+        for saw, (x, y) in zip(saws, positions):
+            pygame.draw.line(surface, mix(FIELD_TOP, CORAL, 0.35), saw["a"], saw["b"], 3)
+            spin = self.frame / 6
+            teeth = []
+            for k in range(20):
+                a = spin + k * math.tau / 20
+                r = SAW_RADIUS if k % 2 else SAW_RADIUS * 0.68
+                teeth.append((x + math.cos(a) * r, y + math.sin(a) * r))
+            pygame.draw.polygon(surface, CORAL, teeth)
+            pygame.draw.circle(surface, CORAL_DARK, (int(x), int(y)), 8)
+
+    def draw_weight(self, surface, pos, kind):
+        x, y = int(pos[0]), int(pos[1])
+        if kind == "heavy":          # thick dark band
+            pygame.draw.circle(surface, INK, (x, y), BALL_RADIUS, 4)
+            pygame.draw.circle(surface, INK, (x, y), 5)
+        elif kind == "light":        # hollow, like a bubble
+            pygame.draw.circle(surface, mix(FIELD_TOP, TEXT, 0.15), (x, y), BALL_RADIUS - 5)
+            pygame.draw.circle(surface, TEXT, (x, y), BALL_RADIUS + 2, 2)
+
     def draw_gem(self, surface, x, y, size=GEM_RADIUS, filled=True):
         squash = 0.55 + 0.45 * abs(math.sin(self.frame / 25 + x))
         w = size * (squash if filled else 1)
@@ -674,8 +891,32 @@ class PhysicsGame(Editor):
             pygame.draw.rect(self.screen, (110, 88, 200), scaled(z))
         for fan in level.get("fans", []):
             pygame.draw.rect(self.screen, (60, 140, 170), scaled(fan["rect"]))
+        for r in level.get("water", []):
+            pygame.draw.rect(self.screen, (60, 120, 220), scaled(r))
+        for magnet in level.get("magnets", []):
+            x, y = magnet["pos"]
+            pygame.draw.circle(self.screen, CORAL if magnet["push"] > 0 else (110, 185, 255),
+                               (rect.x + int(x * sx), rect.y + int(y * sy)), 3)
         for r in level["walls"]:
             pygame.draw.rect(self.screen, WALL_EDGE, scaled(r))
+        for bar in level.get("bars", []):
+            pygame.draw.polygon(self.screen, (196, 160, 255),
+                                [(rect.x + x * sx, rect.y + y * sy) for x, y in bar_corners(bar)])
+        for swing in level.get("pendulums", []):
+            x, y = bob_start(swing)
+            px, py = swing["pivot"]
+            end = (rect.x + int(x * sx), rect.y + int(y * sy))
+            pygame.draw.line(self.screen, WALL_EDGE, (rect.x + px * sx, rect.y + py * sy), end)
+            pygame.draw.circle(self.screen, CORAL, end, 3)
+        for r in level.get("glass", []):
+            pygame.draw.rect(self.screen, (190, 235, 255), scaled(r))
+        for m in level.get("movers", []):
+            pygame.draw.rect(self.screen, AMBER, scaled(m["rect"]))
+        for x, y, size in level.get("crates", []):
+            pygame.draw.rect(self.screen, (200, 145, 95), scaled((x - size / 2, y - size / 2, size, size)))
+        for saw in level.get("saws", []):
+            pygame.draw.circle(self.screen, CORAL, (rect.x + int(saw["a"][0] * sx),
+                                                    rect.y + int(saw["a"][1] * sy)), 3)
         for pad in level.get("pads", []):
             pygame.draw.rect(self.screen, (170, 240, 100), scaled(pad["rect"]))
         for portal in level.get("portals", []):
@@ -697,7 +938,7 @@ class PhysicsGame(Editor):
         self.button((872, 24, 112, 42), "Back", lambda: self.go("MENU"))
         labels = [name for name, _, _ in PAGES] + ["My levels"]
         for page, label in enumerate(labels):
-            self.button((40 + page * 164, 24, 154, 42), label,
+            self.button((24 + page * 138, 24, 130, 42), label,
                         lambda p=page: self.show_tab(p), active=self.page == page, size=15)
         mouse = pygame.mouse.get_pos()
         if self.page == len(PAGES):
@@ -804,9 +1045,18 @@ class PhysicsGame(Editor):
         self.draw_motes(f, self.space.gravity, damping_to_air(self.space.damping))
         self.draw_zones(f, self.level.get("zones", []))
         self.draw_fans(f, self.world.fans)
+        self.draw_water(f, self.world.water)
+        self.draw_magnets(f, self.world.magnets)
         for rect, color in self.goal_list(self.level):
             self.draw_goal(f, rect, color)
         self.draw_walls(f, self.walls)
+        self.draw_bars(f, [b for _, _, b in self.world.bars],
+                       [body.angle for body, _, _ in self.world.bars])
+        self.draw_glass(f, self.world.glass, self.world.broken)
+        self.draw_movers(f, [m for _, _, m in self.world.movers],
+                         [pygame.Rect(body.position.x - m["rect"][2] / 2,
+                                      body.position.y - m["rect"][3] / 2, m["rect"][2], m["rect"][3])
+                          for body, _, m in self.world.movers])
         self.draw_switches(f, self.world.switches, self.world.open)
         self.draw_hazards(f, self.hazards)
         self.draw_pads(f, self.world.pads)
@@ -815,8 +1065,14 @@ class PhysicsGame(Editor):
             if not taken:
                 self.draw_gem(f, x, y)
         pygame.draw.rect(f, WALL_EDGE, (0, 0, 800, 600), 10)
+        for body, _, size in self.world.crates:
+            self.draw_crate(f, body.position.x, body.position.y, size, body.angle)
+        self.draw_saws(f, self.world.saws, saw_positions(self.level, self.world.ticks))
+        self.draw_pendulums(f, [p for _, _, p in self.world.pendulums],
+                            [tuple(body.position) for body, _, _ in self.world.pendulums])
+        self.draw_flags(f)
         ghost = self.ghost()
-        if ghost and not self.ready and self.save_data["ghost_on"]:
+        if ghost and not self.ready and not self.watch and self.save_data["ghost_on"]:
             step = self.run_frames // 2
             if step < len(ghost["path"]):
                 layer = pygame.Surface((800, 600), pygame.SRCALPHA)
@@ -834,7 +1090,8 @@ class PhysicsGame(Editor):
                     t = (k + 1) / len(trail)
                     pygame.draw.circle(f, mix(FIELD_TOP, color, t * 0.6), (int(x), int(y)),
                                        max(1, int(BALL_RADIUS * t * 0.7)))
-                self.draw_ball(f, body.position, color=color)
+                self.draw_squashed(f, body.position, self.squash[i], color)
+                self.draw_weight(f, body.position, self.world.weights[i])
                 if self.ready and self.gravity_angle is not None:
                     dx, dy = math.cos(self.gravity_angle), math.sin(self.gravity_angle)
                     for k in range(1, 4):
@@ -843,7 +1100,12 @@ class PhysicsGame(Editor):
                                                       int(y + dy * (18 + k * 12))), 4 - k // 2)
         for p in self.particles:
             p.draw(f)
-        self.screen.blit(f, FIELD)
+        self.draw_hints(f)
+        x, y = FIELD.topleft
+        if self.state == "PLAYING" and self.shake > 0.5 and self.save_data["shake"]:
+            x += round(random.uniform(-self.shake, self.shake))
+            y += round(random.uniform(-self.shake, self.shake))
+        self.screen.blit(f, (x, y))
 
     def draw_playing(self):
         level = self.level
@@ -878,8 +1140,13 @@ class PhysicsGame(Editor):
         pygame.draw.rect(self.screen, PANEL, meter, border_radius=7)
         if air > 0.01:
             pygame.draw.rect(self.screen, MINT, (meter.x, meter.y, meter.w * air, meter.h), border_radius=7)
-        self.button((840, 312, 78, 52), "Less", "thinner")
-        self.button((930, 312, 78, 52), "More", "thicker")
+        self.button((840, 310, 78, 40), "Less", "thinner")
+        self.button((930, 310, 78, 40), "More", "thicker")
+        if self.watch:
+            self.button((840, 360, 168, 40), "Stop watching", self.restart, primary=True, size=15)
+        elif self.route():
+            self.button((840, 360, 78, 40), "Hint", self.show_hint, size=14)
+            self.button((930, 360, 78, 40), "Watch", self.ask_watch, size=14)
         self.button((840, 86, 168, 46), "Restart level", self.restart, size=16)
         self.button((840, 144, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
                     lambda: self.toggle("muted"), size=13)
@@ -910,6 +1177,23 @@ class PhysicsGame(Editor):
             important += [pygame.Rect(x - 14, y - 14, 28, 28).move(FIELD.topleft)
                           for x, y in level.get('gems', [])]
             important += [pygame.Rect(p['rect']).move(FIELD.topleft) for p in level.get('pads', [])]
+            important += [pygame.Rect(x - s / 2, y - s / 2, s, s).move(FIELD.topleft)
+                          for x, y, s in level.get('crates', [])]
+            important += [pygame.Rect(r).move(FIELD.topleft) for r in level.get('glass', [])]
+            important += [pygame.Rect(f['rect']).move(FIELD.topleft) for f in level.get('fans', [])]
+            important += [pygame.Rect(s['a'][0] - 22, s['a'][1] - 22, 44, 44).move(FIELD.topleft)
+                          for s in level.get('saws', [])]
+            important += [pygame.Rect(m['rect']).move(FIELD.topleft) for m in level.get('movers', [])]
+            important += [pygame.Rect(r).move(FIELD.topleft) for r in level.get('water', [])]
+            important += [pygame.Rect(m['pos'][0] - 20, m['pos'][1] - 20, 40, 40).move(FIELD.topleft)
+                          for m in level.get('magnets', [])]
+            for bar in level.get('bars', []):
+                xs, ys = zip(*bar_corners(bar))
+                important.append(pygame.Rect(min(xs), min(ys), max(xs) - min(xs),
+                                             max(ys) - min(ys)).move(FIELD.topleft))
+            for swing in level.get('pendulums', []):
+                x, y = bob_start(swing)
+                important.append(pygame.Rect(x - 20, y - 20, 40, 40).move(FIELD.topleft))
             pill.centerx = FIELD.centerx
             pill.y = min(spots, key=lambda y: len(
                 pygame.Rect(pill.x, y, pill.w, pill.h).collidelistall(important)))
@@ -953,7 +1237,7 @@ class PhysicsGame(Editor):
         shade = pygame.Surface(FIELD.size, pygame.SRCALPHA)
         shade.fill((*INK, 190))
         self.screen.blit(shade, FIELD)
-        card = pygame.Rect(0, 0, 420, 390)
+        card = pygame.Rect(0, 0, 420, 452 if self.state == "PAUSED" else 390)
         card.center = FIELD.center
         pygame.draw.rect(self.screen, INK, card, border_radius=22)
         pygame.draw.rect(self.screen, PANEL_HI, card, 2, border_radius=22)
@@ -967,6 +1251,8 @@ class PhysicsGame(Editor):
             choice(0, "Resume", lambda: self.go("PLAYING"), True)
             choice(1, "Restart level", self.restart)
             choice(2, self.exit_label(), self.leave_level)
+            choice(3, "Screen shake: " + ("on" if self.save_data["shake"] else "off"),
+                   lambda: self.toggle("shake"))
         elif self.state == "LOST":
             self.text("Out of lives", 36, CORAL, "Bold", midtop=(cx, top + 60))
             self.text("The level restarts with full lives.", 15, MUTED, midtop=(cx, top + 118))
@@ -1063,6 +1349,7 @@ class PhysicsGame(Editor):
         self.frame += 1
         if self.message_timer:
             self.message_timer -= 1
+        self.shake *= 0.84
         if self.state == "PLAYING":
             keys = pygame.key.get_pressed()
             if keys[pygame.K_w] or self.held == "thicker":
