@@ -247,7 +247,16 @@ In `main.py`, `PAGES` maps tabs to **list positions** (start included, end exclu
 | Teamwork | 50-99 | 50 |
 | Expert | 100-149 | 50 |
 | Physics | 150-214 | 65 |
-| Master | 215-249 | 5, with room for 30 more |
+| Master | 215-249 | 15, with room for 20 more |
+
+**Coins.** Each star and gem on a built-in level is one coin; coins are never spent.
+`TAB_COST` in `main.py` sets what each tab needs (Teamwork 50, Expert 120, Physics
+200, Master 300). A tab with a level already cleared stays open. Set
+`UNLOCK_ALL = True` to try any level while designing, and set it back before sharing.
+
+**Master levels 6-15** are solved with moves made from rest, so timing doesn't matter.
+To make more like them, search over moves where you wait for everything to stop
+before the next push, and keep layouts whose shortest solution is long.
 
 `add` appends, so a new level lands in **Master**. To place it elsewhere, move it in the
 list and update the `(name, first, end)` ranges so they still cover every level. A level

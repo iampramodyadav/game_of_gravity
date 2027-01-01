@@ -43,6 +43,9 @@ SAVE_VERSION = 2
 CAMPAIGN = 50                          # these unlock in order; later ones are open
 PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150), ("Physics", 150, 215), ("Master", 215, 250)]
 PER_SCREEN = 20
+# Coins needed to open each tab. Every star and every gem you earn is one coin.
+TAB_COST = {"Teamwork": 50, "Expert": 120, "Physics": 200, "Master": 300}
+UNLOCK_ALL = False                     # set to True to try any level while designing
 BALL_COLORS = [(255, 200, 87), (108, 196, 255), (224, 140, 255)]
 REDESIGNED = {3, 4, 7, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20}
 
@@ -443,6 +446,8 @@ class PhysicsGame(Editor, Assist):
         if self.level_index >= 0:
             key = str(self.level["level_id"])
             save = self.save_data
+            coins = self.coins()
+            closed = [n for n in range(len(PAGES)) if not self.tab_open(n)]
             if score > save["level_scores"].get(key, 0):
                 save["level_scores"][key] = score
                 self.result["best"] = True
@@ -453,6 +458,8 @@ class PhysicsGame(Editor, Assist):
             if self.level_index < CAMPAIGN:
                 unlock = min(CAMPAIGN, self.level_index + 2)
                 save["unlocked_levels"] = max(save["unlocked_levels"], unlock)
+            self.result["coins"] = self.coins() - coins
+            self.result["opened"] = [PAGES[n][0] for n in closed if self.tab_open(n)]
             self.keep_ghost(key)
             save["total_time"] += self.level_time / FPS
             self.save_game()
@@ -500,7 +507,28 @@ class PhysicsGame(Editor, Assist):
         self.save_game()
 
     def is_open(self, index):
-        return index >= CAMPAIGN or index < self.save_data["unlocked_levels"]
+        if UNLOCK_ALL:
+            return True
+        return (self.tab_open(self.place(index)[0])
+                and (index >= CAMPAIGN or index < self.save_data["unlocked_levels"]))
+
+    def coins(self):
+        """Stars plus gems across the built-in levels. Coins are never spent."""
+        scores, stars = self.save_data["level_scores"], self.save_data["level_stars"]
+        gems = self.save_data.get("level_gems", {})
+        total = 0
+        for level in self.levels:
+            key = str(level["level_id"])
+            total += stars.get(key, 1 if key in scores else 0) + gems.get(key, 0)
+        return total
+
+    def tab_open(self, tab):
+        name, first, end = PAGES[tab]
+        if UNLOCK_ALL or self.coins() >= TAB_COST.get(name, 0):
+            return True
+        # Anyone who already cleared a level here keeps the tab.
+        return any(str(level["level_id"]) in self.save_data["level_scores"]
+                   for level in self.levels[first:end])
 
     def restart(self):
         custom = self.level if self.level_index == -1 else None
@@ -515,10 +543,13 @@ class PhysicsGame(Editor, Assist):
         self.go("EDITOR" if self.level_index < 0 and self.custom_from == "EDITOR" else "SELECT")
 
     def next_level(self):
-        if 0 <= self.level_index < len(self.levels) - 1:
-            self.load_level(self.level_index + 1)
-        else:
-            self.go("SELECT")
+        following = self.level_index + 1
+        if 0 <= self.level_index and following < len(self.levels) and self.is_open(following):
+            self.load_level(following)
+            return
+        if 0 <= self.level_index and following < len(self.levels):
+            self.show_tab(self.place(following)[0])     # show what it takes to open
+        self.go("SELECT")
 
     def go(self, state):
         self.state = state
@@ -871,6 +902,7 @@ class PhysicsGame(Editor, Assist):
         self.text("Gravity", 72, TEXT, "Bold", topleft=(64, 110))
         self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 188))
         self.text("Don't move the ball. Change the world.", 17, MUTED, topleft=(68, 288))
+        self.text(f"Coins: {self.coins()}", 16, AMBER, "Bold", topleft=(68, 314))
         next_up = self.continue_index()
         self.button((68, 342, 300, 62), f"Play level {self.place(next_up)[1]}",
                     lambda: self.load_level(next_up), primary=True, size=22)
@@ -946,9 +978,16 @@ class PhysicsGame(Editor, Assist):
         for page, label in enumerate(labels):
             self.button((24 + page * 138, 24, 130, 42), label,
                         lambda p=page: self.show_tab(p), active=self.page == page, size=15)
+        for page, (name, _, _) in enumerate(PAGES):
+            if not self.tab_open(page):
+                self.padlock(24 + page * 138 + 120, 30)
+        self.text(f"Coins: {self.coins()}", 17, AMBER, "Bold", midleft=(40, 666))
         mouse = pygame.mouse.get_pos()
         if self.page == len(PAGES):
             self.draw_my_levels()
+            return
+        if not self.tab_open(self.page):
+            self.draw_locked_tab()
             return
         _, first, end = PAGES[self.page]
         end = min(end, len(self.levels))
@@ -990,6 +1029,30 @@ class PhysicsGame(Editor, Assist):
             self.text(f"{low}-{high} of {end - first}", 15, center=(W // 2, 666))
             self.button((604, 646, 120, 40), "Next",
                         lambda: setattr(self, "sub", (self.sub + 1) % screens), size=15)
+
+    def padlock(self, x, y):
+        pygame.draw.rect(self.screen, AMBER, (x - 6, y, 12, 10), border_radius=2)
+        pygame.draw.arc(self.screen, AMBER, (x - 4, y - 7, 9, 13), 0, math.pi, 2)
+
+    def draw_locked_tab(self):
+        name = PAGES[self.page][0]
+        need, have = TAB_COST[name], self.coins()
+        box = pygame.Rect(0, 0, 560, 340)
+        box.center = (W // 2, 340)
+        pygame.draw.rect(self.screen, PANEL, box, border_radius=22)
+        self.text(f"{name} is locked", 34, TEXT, "Bold", midtop=(box.centerx, box.top + 34))
+        self.text(f"{have} of {need} coins", 24, AMBER, "Bold", midtop=(box.centerx, box.top + 104))
+        bar = pygame.Rect(box.left + 60, box.top + 152, box.width - 120, 18)
+        pygame.draw.rect(self.screen, INK, bar, border_radius=9)
+        if have:
+            pygame.draw.rect(self.screen, AMBER, (bar.x, bar.y, bar.width * min(have, need) // need, 18),
+                             border_radius=9)
+        self.text("Every star and every gem is 1 coin.", 15, TEXT,
+                  midtop=(box.centerx, box.top + 192))
+        self.text("Replay levels to win the stars you missed.", 15, MUTED,
+                  midtop=(box.centerx, box.top + 220))
+        self.button((box.centerx - 110, box.bottom - 70, 220, 46), "Go to Levels",
+                    lambda: self.show_tab(0), primary=True)
 
     def show_tab(self, page):
         self.page, self.sub = page, 0
@@ -1038,7 +1101,8 @@ class PhysicsGame(Editor, Assist):
         rows = [("Levels cleared", f"{len(save['level_scores'])} of {len(self.levels)}"),
                 ("Stars", f"{sum(save['level_stars'].values())} of {len(self.levels) * 3}"),
                 ("Time in cleared runs", f"{minutes}m {seconds:02d}s"),
-                ("Deaths", save["total_deaths"])]
+                ("Deaths", save["total_deaths"]),
+                ("Coins", self.coins())]
         for i, (label, value) in enumerate(rows):
             y = 150 + i * 90
             pygame.draw.rect(self.screen, PANEL, (64, y, 560, 72), border_radius=14)
@@ -1272,11 +1336,17 @@ class PhysicsGame(Editor, Assist):
             for s in range(3):
                 self.star((cx - 58 + s * 58, top + 98), 25, s < r["stars"])
             best = ", new best" if r["best"] else ""
+            if r.get("coins"):
+                best += f", +{r['coins']} coin" + ("s" if r["coins"] > 1 else "")
             if self.world.gems:
                 best += f", gems {r['gems']} of {len(self.world.gems)}"
             self.text(f"Score {r['score']}{best}", 17, TEXT, "Medium", midtop=(cx, top + 130))
-            self.text("Stars: clear it, lose no life, stay within par", 12, MUTED,
-                      midtop=(cx, top + 158))
+            if r.get("opened"):
+                self.text(" and ".join(r["opened"]) + " unlocked!", 17, AMBER, "Bold",
+                          midtop=(cx, top + 156))
+            else:
+                self.text("Stars: clear it, lose no life, stay within par", 12, MUTED,
+                          midtop=(cx, top + 158))
             if self.level_index >= 0:
                 last = self.level_index == len(self.levels) - 1
                 choice(0, "All levels" if last else "Next level", self.next_level, True)

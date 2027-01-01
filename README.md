@@ -8,6 +8,11 @@ A physics-based puzzle game where you don't control the character—you control 
 
 To add levels or change the code, read [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
 
+## Coins
+
+Every star and gem is one coin. Teamwork opens at 50 coins, Expert at 120, Physics
+at 200 and Master at 300. Coins are never spent.
+
 ## Help when you're stuck
 
 - **Hint** marks the next move of one solution on the level. Tap again for the
