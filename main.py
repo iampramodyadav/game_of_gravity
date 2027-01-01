@@ -129,6 +129,7 @@ class PhysicsGame(Editor, Assist):
         self.unlock_after_cleared()
         self.sounds = Sounds()
         self.sounds.muted = self.save_data.get("muted", False)
+        self.sounds.music_on = self.save_data.get("music", True)
         self.ghosts = self.read_json(GHOST_FILE, {})
         self.page = 0
         self.sub = 0           # screen of cards within a tab
@@ -163,7 +164,7 @@ class PhysicsGame(Editor, Assist):
     def load_save_data(self):
         blank = {"version": SAVE_VERSION, "unlocked_levels": 1, "level_scores": {},
                  "level_stars": {}, "total_time": 0, "total_deaths": 0,
-                 "muted": False, "ghost_on": True, "shake": True}
+                 "muted": False, "music": True, "ghost_on": True, "shake": True}
         data = self.read_json(SAVE_FILE, None)
         if data is None:
             self.save_data = blank
@@ -495,6 +496,7 @@ class PhysicsGame(Editor, Assist):
         """Flip a saved on/off setting."""
         self.save_data[key] = not self.save_data.get(key, False)
         self.sounds.muted = self.save_data.get("muted", False)
+        self.sounds.music_on = self.save_data.get("music", True)
         self.save_game()
 
     def is_open(self, index):
@@ -876,6 +878,10 @@ class PhysicsGame(Editor, Assist):
         self.button((68, 490, 300, 50), "Level editor", lambda: self.go("EDITOR"))
         self.button((68, 556, 144, 50), "Stats", lambda: self.go("STATS"))
         self.button((224, 556, 144, 50), "Quit", self.quit)
+        self.button((68, 622, 144, 50), "Music: " + ("on" if self.save_data["music"] else "off"),
+                    lambda: self.toggle("music"), size=15)
+        self.button((224, 622, 144, 50), "Sound: " + ("off" if self.save_data["muted"] else "on"),
+                    lambda: self.toggle("muted"), size=15)
 
     def quit(self):
         self.running = False
@@ -1237,7 +1243,7 @@ class PhysicsGame(Editor, Assist):
         shade = pygame.Surface(FIELD.size, pygame.SRCALPHA)
         shade.fill((*INK, 190))
         self.screen.blit(shade, FIELD)
-        card = pygame.Rect(0, 0, 420, 452 if self.state == "PAUSED" else 390)
+        card = pygame.Rect(0, 0, 420, 514 if self.state == "PAUSED" else 390)
         card.center = FIELD.center
         pygame.draw.rect(self.screen, INK, card, border_radius=22)
         pygame.draw.rect(self.screen, PANEL_HI, card, 2, border_radius=22)
@@ -1253,6 +1259,8 @@ class PhysicsGame(Editor, Assist):
             choice(2, self.exit_label(), self.leave_level)
             choice(3, "Screen shake: " + ("on" if self.save_data["shake"] else "off"),
                    lambda: self.toggle("shake"))
+            choice(4, "Music: " + ("on" if self.save_data["music"] else "off"),
+                   lambda: self.toggle("music"))
         elif self.state == "LOST":
             self.text("Out of lives", 36, CORAL, "Bold", midtop=(cx, top + 60))
             self.text("The level restarts with full lives.", 15, MUTED, midtop=(cx, top + 118))
@@ -1347,6 +1355,8 @@ class PhysicsGame(Editor, Assist):
 
     def update(self):
         self.frame += 1
+        if self.frame > 2:         # after the first picture, so start-up looks instant
+            self.sounds.update_music()
         if self.message_timer:
             self.message_timer -= 1
         self.shake *= 0.84

@@ -341,7 +341,7 @@ All sit beside `main.py`.
 
 | File | Contents |
 |---|---|
-| `save_data.json` | `version`, `unlocked_levels`, `level_scores`, `level_stars`, `level_gems`, `total_time`, `total_deaths`, `muted`, `ghost_on`, `shake` |
+| `save_data.json` | `version`, `unlocked_levels`, `level_scores`, `level_stars`, `level_gems`, `total_time`, `total_deaths`, `muted`, `music`, `ghost_on`, `shake` |
 | `my_levels.json` | `{"slots": {"1": level}}`. A slot's `level_id` is 1000 + slot. |
 | `my_routes.json.gz` | Recorded wins of your levels. |
 | `ghosts.json` | Ghost runs by `level_id`. |
@@ -404,8 +404,11 @@ name, add its draw method to the dictionary in `draw()`, and switch with `self.g
 
 ### Add a sound
 
-In `sound.py`, add `self.bank["name"] = self.make([(from_hz, to_hz, seconds)])` and call
-`self.sounds.play("name")`. The game must keep working if audio fails.
+In `sound.py`, build samples with `tone()`, `hiss()` and `mix()`, add them to the
+dictionary in `effects()` under a new name, and call `self.sounds.play("name")`.
+Give each event its own character, and keep its main pitch above about 200 Hz so
+tablet speakers can play it. The music is `SONG` and `music()` in the same file;
+it loops on a reserved channel. The game must keep working if audio fails.
 
 ### Code style
 

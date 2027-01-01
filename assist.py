@@ -290,7 +290,7 @@ class Assist:
                 self.checkpoint = {"world": state, "changes": self.changes,
                                    "collected": list(self.world.collected),
                                    "run": len(self.run), "frames": self.run_frames}
-                self.sounds.play("switch")
+                self.sounds.play("checkpoint")
                 self.toast("Checkpoint")
 
     @staticmethod
