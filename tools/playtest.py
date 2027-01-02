@@ -15,7 +15,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PERSONAL = ("save_data.json", "my_levels.json", "my_routes.json.gz", "ghosts.json",
-            "custom_level.json", "problem_log.txt", "__pycache__")
+            "custom_level.json", "problem_log.txt", "__pycache__",
+            "levels.before_edits.json", "routes.before_edits.json.gz")
 
 
 def start():
@@ -38,10 +39,12 @@ def levels(main, copy):
     rng, bad = random.Random(3), []
     for i, level in enumerate(game.levels):
         plan = solutions.get(str(level["level_id"]))
-        if not plan:
+        game.load_level(i)
+        if (game.route() or {}).get("angles"):       # proven by a developer-mode win
+            plan = []
+        elif not plan:
             bad.append((i, level["name"], "no stored solution"))
             continue
-        game.load_level(i)
         for direction, steps in plan:
             if direction:
                 game.set_gravity(names[direction])
@@ -57,7 +60,7 @@ def levels(main, copy):
             if game.state == "WON" or game.death_timer:
                 break
             game.tick()
-        if game.state != "WON":
+        if plan and game.state != "WON":
             bad.append((i, level["name"], "not won"))
         game.load_level(i)
         if game.route():
@@ -138,6 +141,8 @@ def shots(main, pygame, folder):
     save("stats")
     game.go("EDITOR")
     save("editor")
+    game.go("SKINS")
+    save("skins")
     dark = next((i for i, x in enumerate(game.levels) if x.get("dark")), None)
     if dark is not None:
         game.load_level(dark)

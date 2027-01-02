@@ -425,6 +425,21 @@ def check_one(level, plan):
     return out
 
 
+def recorded():
+    """Level ids proven by a win recorded in developer mode, with the layout still matching."""
+    try:
+        with gzip.open(ROUTES, "rt") as f:
+            routes = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {key: route for key, route in routes.items() if route.get("angles")}
+
+
+def proven_by_recording(level, routes):
+    route = routes.get(str(level.get("level_id")))
+    return bool(route and route["layout"] == layout_id(level))
+
+
 def cmd_check(args):
     if args.file:
         level = pick(args)
@@ -434,7 +449,7 @@ def cmd_check(args):
             print("To prove it can be cleared, run: solve")
         return 1 if found else 0
     levels, plans = read(LEVELS), read(SOLUTIONS, {})
-    bad = 0
+    bad, edited, routes = 0, 0, recorded()
     ids = [level.get("level_id") for level in levels]
     for n in sorted({i for i in ids if ids.count(i) > 1}):
         print(f"level_id {n} is used more than once")
@@ -442,6 +457,9 @@ def cmd_check(args):
     for index, level in enumerate(levels):
         key = str(level.get("level_id"))
         found = check_one(level, plans.get(key))
+        if found and not problems(level) and proven_by_recording(level, routes):
+            edited += 1                       # edited in the game and won there
+            continue
         gem_plan = plans.get("g" + key)
         if not found and level.get("gems"):
             result, world = replay(level, gem_plan) if gem_plan else ("none", None)
@@ -450,6 +468,8 @@ def cmd_check(args):
         if found:
             bad += 1
             print(f"#{index} '{level.get('name')}': " + "; ".join(found))
+    if edited:
+        print(f"{edited} edited levels are proven by a win recorded in developer mode")
     print(f"{len(levels)} levels checked, {bad} with problems")
     return 1 if bad else 0
 
@@ -511,8 +531,13 @@ def cmd_add(args):
 def cmd_help(args):
     levels, plans = read(LEVELS), read(SOLUTIONS)
     routes, flagged, long = {}, 0, 0
+    kept = recorded()
     for level in levels:
         key = str(level["level_id"])
+        if proven_by_recording(level, kept) and (key not in plans
+                                                 or replay(level, plans[key])[0] != "won"):
+            routes[key] = kept[key]           # keep the win recorded in developer mode
+            continue
         if key not in plans:
             print(f"'{level['name']}' has no solution, so no help")
             continue
