@@ -38,9 +38,9 @@ PULL = {"U": (0, -900), "D": (0, 900), "L": (-900, 0), "R": (900, 0)}
 REQUIRED = ("level_id", "name", "difficulty", "lives", "start_pos", "gravity_start",
             "damping_start", "goal_rect", "walls")
 LISTS = ("walls", "hazards", "zones", "water", "glass", "switches", "fans", "pads", "portals",
-         "gems", "crates", "movers", "saws", "magnets", "bars", "pendulums", "weights")
-DIFFICULTIES = ("easy", "medium", "hard", "insane", "team", "expert", "physics", "master", "custom")
-OPTIONAL = ("goals", "together", "par", "hint", "flags", "cleared")
+         "gems", "crates", "movers", "saws", "magnets", "bars", "pendulums", "weights", "mirrored", "lamps")
+DIFFICULTIES = ("easy", "medium", "hard", "insane", "team", "expert", "physics", "master", "mirror", "dark", "custom")
+OPTIONAL = ("goals", "together", "par", "hint", "flags", "cleared", "dark", "preview")
 
 
 def read(path, default=None):
