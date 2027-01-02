@@ -16,7 +16,7 @@ PULLS = [("none", [0, 0]), ("down", [0, 900]), ("right", [900, 0]),
          ("up", [0, -900]), ("left", [-900, 0])]
 TOOLS = ["Wall", "Hazard", "Ball", "Goal", "Door", "Zone", "Fan", "Pad", "Portal", "Gem",
          "Crate", "Glass", "Mover", "Saw", "Magnet", "Water", "Seesaw", "Gate", "Pendulum",
-         "Flag", "Erase"]
+         "Flag", "Lamp", "Erase"]
 LINE_TOOLS = ("Seesaw", "Gate", "Pendulum")
 MAX_MAGNETS = 4
 MAX_BARS = 4
@@ -27,6 +27,7 @@ MAX_MOVING = 4
 TURNS = [("up", [0, -1]), ("right", [1, 0]), ("down", [0, 1]), ("left", [-1, 0])]
 MAX_GEMS = 3
 MAX_FLAGS = 3
+MAX_LAMPS = 6
 MAX_PORTALS = 3
 HELP = {
     "Wall": "Drag to draw a wall.",
@@ -50,6 +51,7 @@ HELP = {
     "Pendulum": "Drag from the hook to where the spiked ball hangs.",
     "Gem": "Tap to place a gem. Up to 3, all optional to collect.",
     "Flag": "Tap to place a checkpoint where the ball will pass.",
+    "Lamp": "Tap to place a lamp for dark levels. A ball touching it lights it.",
 }
 
 
@@ -60,7 +62,8 @@ def blank_level(slot):
             "walls": [], "hazards": [], "switches": [], "zones": [],
             "fans": [], "pads": [], "portals": [], "gems": [],
             "crates": [], "glass": [], "movers": [], "saws": [], "weights": [],
-            "magnets": [], "water": [], "bars": [], "pendulums": [], "flags": []}
+            "magnets": [], "water": [], "bars": [], "pendulums": [], "flags": [], "mirrored": [],
+            "lamps": [], "dark": False, "preview": 0}
 
 
 def tidy(level, slot):
@@ -304,6 +307,30 @@ class Editor:
         self.goal_ball = 0
         self.autosave()
 
+    def toggle_mirror(self):
+        on = not any(self.draft["mirrored"])
+        self.remember()
+        if on and len(self.draft["start_pos"]) < 2:      # mirroring needs a partner
+            self.draft["start_pos"].append([720, 80])
+            if self.draft.get("goals"):
+                self.draft["goals"].append(spare_goal(1))
+            self.toast("Added a second ball. Drag it where you like.")
+        count = len(self.draft["start_pos"])
+        self.draft["mirrored"] = [False] + [True] * (count - 1) if on else []
+        self.autosave()
+
+    def toggle_dark(self):
+        self.remember()
+        self.draft["dark"] = not self.draft["dark"]
+        if self.draft["dark"] and not self.draft["preview"]:
+            self.draft["preview"] = 3
+        self.autosave()
+
+    def next_preview(self):
+        choices = [0, 3, 5, 8]
+        now = self.draft["preview"]
+        self.change("preview", choices[(choices.index(now) + 1) % 4] if now in choices else 0)
+
     def next_pull(self):
         values = [v for _, v in PULLS]
         here = values.index(self.draft["gravity_start"]) if self.draft["gravity_start"] in values else 0
@@ -349,6 +376,14 @@ class Editor:
                 self.toast(f"{MAX_GEMS} gems is the limit")
             else:
                 self.change("gems", self.draft["gems"] + [self.ball_spot(self.snapped(pos))])
+        elif self.tool == "Lamp":
+            spot = self.ball_spot(self.snapped(pos))
+            if len(self.draft["lamps"]) >= MAX_LAMPS:
+                self.toast(f"{MAX_LAMPS} lamps is the limit")
+            else:
+                self.change("lamps", self.draft["lamps"] + [spot])
+                if not self.draft["dark"]:
+                    self.toast("Turn on Dark in Level rules")
         elif self.tool == "Flag":
             spot = self.ball_spot(self.snapped(pos))
             if len(self.draft["flags"]) >= MAX_FLAGS:
@@ -508,12 +543,19 @@ class Editor:
             del self.draft["start_pos"][ball]
             if ball < len(self.draft["weights"]):
                 del self.draft["weights"][ball]
+            if ball < len(self.draft["mirrored"]):
+                del self.draft["mirrored"][ball]
             if self.draft.get("goals"):
                 del self.draft["goals"][ball]
                 self.draft["goal_rect"] = self.draft["goals"][0]
             self.goal_ball = 0
             self.autosave()
             return
+        lamps = self.draft["lamps"]
+        for i, lamp in enumerate(lamps):
+            if math.dist(local, lamp) <= 20:
+                self.change("lamps", lamps[:i] + lamps[i + 1:])
+                return
         flags = self.draft["flags"]
         for i, flag in enumerate(flags):
             if math.dist(local, flag) <= 20:
@@ -634,13 +676,18 @@ class Editor:
                      lambda: self.change("together", None if together else True)),
                     ("Plate: hold to open" if self.plate_hold else "Plate: stays open",
                      lambda: setattr(self, "plate_hold", not self.plate_hold)),
-                    (f"Start pull: {pull}", self.next_pull)]
+                    (f"Start pull: {pull}", self.next_pull),
+                    ("Ball 2+: mirrored" if any(draft["mirrored"]) else "Ball 2+: normal",
+                     self.toggle_mirror),
+                    ("Dark: on" if draft["dark"] else "Dark: off", self.toggle_dark),
+                    (f"Preview: {draft['preview']} s" if draft["preview"] else "Preview: none",
+                     self.next_preview)]
             for i, (label, action) in enumerate(rows):
-                self.button((840, 96 + i * 48, 168, 40), label, action, size=13)
+                self.button((840, 92 + i * 40, 168, 36), label, action, size=13)
             air = math.log(max(draft["damping_start"], 0.02)) / math.log(0.02)
-            self.stepper(300, f"Air {round(air * 100)}%", lambda: self.step_air(-1), lambda: self.step_air(1))
+            self.stepper(380, f"Air {round(air * 100)}%", lambda: self.step_air(-1), lambda: self.step_air(1))
             lives = draft["lives"]
-            self.stepper(348, f"Lives {lives}", lambda: self.step_lives(-1), lambda: self.step_lives(1))
+            self.stepper(428, f"Lives {lives}", lambda: self.step_lives(-1), lambda: self.step_lives(1))
         self.button((840, 640, 168, 40), "Back to tools" if self.show_rules else "Level rules",
                     self.toggle_rules, size=14)
 
@@ -696,12 +743,15 @@ class Editor:
         self.draw_pendulums(f, draft["pendulums"], [bob_start(p) for p in draft["pendulums"]])
         for pos in draft["flags"]:
             draw_flag(f, pos, (90, 240, 190))
+        self.draw_lamps(f, draft["lamps"], range(len(draft["lamps"])))
         if self.line is not None:
             pygame.draw.line(f, (244, 245, 255), self.line, self.snapped(self.pointer), 3)
         for i, pos in enumerate(draft["start_pos"]):
             self.draw_ball(f, pos, color=self.ball_colors[i])
             if i < len(draft["weights"]):
                 self.draw_weight(f, pos, draft["weights"][i])
+            if i < len(draft["mirrored"]) and draft["mirrored"][i]:
+                self.draw_mirrored(f, pos)
         if self.track is not None:
             if self.tool == "Mover":
                 pygame.draw.rect(f, (255, 200, 87), self.track, 2)

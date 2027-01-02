@@ -74,6 +74,10 @@ def inside(pos, rect):
     return left <= x < left + w and top <= y < top + h
 
 
+def opposite_gravity(body, gravity, damping, dt):
+    pymunk.Body.update_velocity(body, (-gravity[0], -gravity[1]), damping, dt)
+
+
 class World:
     """One attempt at a level.
 
@@ -97,6 +101,7 @@ class World:
       bars       [{"kind": "seesaw" or "gate", "pivot": [x, y], "length": n,
                    "angle": degrees, "swing": degrees either way}]
       pendulums  [{"pivot": [x, y], "length": n, "angle": degrees}] spiked swinging ball
+      mirrored   true or false for each ball: a mirrored ball is pulled the opposite way
     """
 
     def __init__(self, level):
@@ -135,6 +140,11 @@ class World:
             self.space.add(body, shape)
             self.balls.append(body)
             self.shapes.append(shape)
+        flips = level.get("mirrored", [])
+        self.mirrored = [bool(i < len(flips) and flips[i]) for i in range(len(starts))]
+        for body, flipped in zip(self.balls, self.mirrored):
+            if flipped:
+                body.velocity_func = opposite_gravity
         self.docked = [False] * len(starts)
         self.in_portal = [False] * len(starts)   # must leave a portal before reusing it
         self.collected = [False] * len(self.gems)
@@ -261,8 +271,8 @@ class World:
             for i in self.active():
                 body = self.balls[i]
                 if any(inside(body.position, z) for z in self.zones):
-                    body.apply_force_at_world_point((-gx * body.mass, -gy * body.mass),
-                                                    body.position)
+                    mass = -body.mass if self.mirrored[i] else body.mass
+                    body.apply_force_at_world_point((-gx * mass, -gy * mass), body.position)
             for body, _, _ in self.crates:
                 if any(inside(body.position, z) for z in self.zones):
                     body.apply_force_at_world_point((-gx * body.mass, -gy * body.mass),
@@ -290,9 +300,10 @@ class World:
                 wet = any(inside(body.position, r) for r in self.water)
                 if wet:
                     vx, vy = body.velocity
+                    up = -lift if i is not None and self.mirrored[i] else lift
                     body.apply_force_at_world_point(
-                        (body.mass * (-gx * lift - vx * WATER_DRAG),
-                         body.mass * (-gy * lift - vy * WATER_DRAG)), body.position)
+                        (body.mass * (-gx * up - vx * WATER_DRAG),
+                         body.mass * (-gy * up - vy * WATER_DRAG)), body.position)
                 if i is not None:
                     if wet and not self.wet[i] and abs(body.velocity) > 120:
                         events.append("splash")

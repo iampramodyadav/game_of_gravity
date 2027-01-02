@@ -13,6 +13,18 @@ To add levels or change the code, read [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
 Every star and gem is one coin. Teamwork opens at 50 coins, Expert at 120, Physics
 at 200 and Master at 300. Coins are never spent.
 
+## Mirror ball
+
+The **Mirror** tab has two balls: the ringed one is pulled the opposite way. A ball
+resting against a wall stays still while you move the other. In the editor, add a
+second ball, then use **Level rules** to make it mirrored.
+
+## Dark levels
+
+The **Dark** tab is black except around your ball and any lamp you've lit. Most levels
+show the room for a few seconds first, so study it. In the editor, turn on **Dark** and
+set **Preview** under **Level rules**, and place lamps with the **Lamp** tool.
+
 ## Help when you're stuck
 
 - **Hint** marks the next move of one solution on the level. Tap again for the

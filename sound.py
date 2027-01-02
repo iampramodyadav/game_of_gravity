@@ -120,6 +120,7 @@ def effects():
         "switch": mix((0, hiss(0.015, 0.6, low=1500, high=5000)),
                       (0.07, hiss(0.02, 0.5, low=600, high=2500, seed=2)),
                       (0.07, tone(330, 260, 0.09, 0.35, decay=5, partials=((1, 1.0), (3, 0.3))))),
+        "tap": tone(620, 480, 0.05, 0.16, decay=7),
         "gem": mix((0, tone(1319, 1319, 0.12, 0.25, partials=BELL)),
                    (0.06, tone(1976, 1976, 0.28, 0.25, partials=BELL))),
         "dock": mix((0, tone(784, 784, 0.16, 0.3, partials=BELL)),

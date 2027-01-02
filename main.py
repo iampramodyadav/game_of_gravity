@@ -12,6 +12,7 @@ import warnings
 import pygame
 
 from assist import Assist
+from dark import Dark
 from editor import CARDS, Editor
 from sound import Sounds
 from world import (BALL_RADIUS, FPS, GEM_RADIUS, PORTAL_RADIUS, SAW_RADIUS, BOB_RADIUS, bar_corners, bob_start, World, as_balls,
@@ -41,7 +42,7 @@ warnings.filterwarnings("ignore", message="no fast renderer available")
 GHOST_FILE = os.path.join(HERE, "ghosts.json")
 SAVE_VERSION = 2
 CAMPAIGN = 50                          # these unlock in order; later ones are open
-PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150), ("Physics", 150, 215), ("Master", 215, 250)]
+PAGES = [("Levels", 0, 50), ("Teamwork", 50, 100), ("Expert", 100, 150), ("Physics", 150, 215), ("Master", 215, 230), ("Mirror", 230, 255), ("Dark", 255, 280)]
 PER_SCREEN = 20
 # Coins needed to open each tab. Every star and every gem you earn is one coin.
 TAB_COST = {"Teamwork": 50, "Expert": 120, "Physics": 200, "Master": 300}
@@ -69,7 +70,7 @@ KEY_DIRS = {pygame.K_UP: "up", pygame.K_DOWN: "down",
             pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}
 TIERS = {"easy": MINT, "medium": AMBER, "hard": (255, 145, 90), "insane": CORAL,
          "expert": (224, 140, 255), "physics": (90, 220, 240),
-         "master": (255, 90, 90)}
+         "master": (255, 90, 90), "mirror": (150, 235, 255), "dark": (170, 150, 255)}
 
 
 def damping_to_air(damping):
@@ -112,7 +113,7 @@ HIT_DUST = 320      # also throws up dust
 HIT_SHAKE = 520     # also shakes the field
 
 
-class PhysicsGame(Editor, Assist):
+class PhysicsGame(Editor, Assist, Dark):
     field_rect = FIELD
     ball_colors = BALL_COLORS
 
@@ -144,7 +145,14 @@ class PhysicsGame(Editor, Assist):
         self.hot = []          # clickable areas drawn this frame: (rect, action)
         self.held = None       # "thicker" / "thinner" while an air button is held
         self.stick_held = False
+        self.stick_held = False
         self.key_settle = 0
+        self.pressed = None            # the button just tapped, drawn pushed in
+        self.touching = False          # a finger leaves no hovering pointer
+        self.fade = 0
+        self.shown = None
+        self.win_frame = 0
+        self.confetti = []
         self.state = "MENU"
         self.running = True
         self.frame = 0
@@ -154,6 +162,7 @@ class PhysicsGame(Editor, Assist):
         self.editor_init(MY_LEVELS_FILE, CUSTOM_LEVEL_FILE)
         self.demo_reset()
         self.assist_init(ROUTES_FILE, MY_ROUTES_FILE)
+        self.dark_init()
 
     # --- Files ---------------------------------------------------------------
     @staticmethod
@@ -220,6 +229,7 @@ class PhysicsGame(Editor, Assist):
         self.deaths_here = 0
         self.spawn()
         self.assist_reset()
+        self.dark_reset()
 
     def spawn(self):
         """Put the ball back at the start. Lives and time carry over."""
@@ -331,6 +341,7 @@ class PhysicsGame(Editor, Assist):
         if self.watch:
             self.watch_tick()
             return
+        self.dark_tick()
         if self.ready:
             return
         before = [tuple(body.velocity) for body in self.balls]
@@ -343,6 +354,7 @@ class PhysicsGame(Editor, Assist):
             trail.append(tuple(body.position))
             del trail[:-18]
         self.record_step(events)
+        self.touch_lamps()
         if "dead" in events:
             self.die()
             self.shake = 9.0
@@ -393,6 +405,12 @@ class PhysicsGame(Editor, Assist):
                 self.shake = max(self.shake, min(7.0, 2 + (hit - HIT_SHAKE) / 110))
         if hardest and "bounce" not in events:   # pads already make their own sound
             self.sounds.thud(min(1.0, (hardest - HIT_SOFT) / 600))
+
+    def draw_mirrored(self, surface, pos):
+        """A hole in the middle marks a ball that falls the opposite way."""
+        center = (int(pos[0]), int(pos[1]))
+        pygame.draw.circle(surface, INK, center, 7)
+        pygame.draw.circle(surface, (244, 245, 255), center, 7, 2)
 
     def draw_squashed(self, surface, pos, squash, color):
         """A ball flattened against whatever it just hit."""
@@ -468,6 +486,11 @@ class PhysicsGame(Editor, Assist):
             self.keep_recording()
             self.keep_ghost(str(self.level["level_id"]))
         self.state = "WON"
+        self.win_frame = self.frame
+        colors = (AMBER, MINT, CORAL, TEXT, (108, 196, 255), (224, 140, 255))
+        self.confetti = [[random.uniform(250, 580), random.uniform(-60, 60) + 120,
+                          random.uniform(-3, 3), random.uniform(-6, -1), random.choice(colors),
+                          random.randint(70, 130)] for _ in range(26 * self.result["stars"])]
 
     @staticmethod
     def layout_id(level):
@@ -477,7 +500,7 @@ class PhysicsGame(Editor, Assist):
         # Newer elements only count when used, so older ghosts and records stay valid.
         extra = [[k, level[k]] for k in ("fans", "pads", "portals", "gems", "crates", "glass", "movers",
                                         "saws", "weights", "magnets",
-                                        "water", "bars", "pendulums") if level.get(k)]
+                                        "water", "bars", "pendulums", "mirrored") if level.get(k)]
         text = json.dumps([level.get(k) for k in keys] + extra)
         return hashlib.md5(text.encode()).hexdigest()[:10]
 
@@ -552,6 +575,8 @@ class PhysicsGame(Editor, Assist):
         self.go("SELECT")
 
     def go(self, state):
+        if state in ("MENU", "SELECT", "STATS") and self.state in ("PLAYING", "PAUSED", "WON", "LOST"):
+            self.message_timer = 0
         self.state = state
         self.held = None
         self.stick_held = False
@@ -586,19 +611,34 @@ class PhysicsGame(Editor, Assist):
             pygame.draw.line(surf, mix(top, bottom, y / size[1]), (0, y), (size[0], y))
         return surf
 
-    def button(self, rect, label, action, primary=False, active=False, size=18):
+    def button(self, rect, label, action, primary=False, active=False, size=18, icon=None):
         rect = pygame.Rect(rect)
-        hover = rect.collidepoint(pygame.mouse.get_pos())
+        hover = not self.touching and rect.collidepoint(pygame.mouse.get_pos())
+        down = (self.pressed is not None and self.pressed[0] == tuple(rect)
+                and self.pressed[1] == self.state and self.frame - self.pressed[2] < 9)
         if primary or active:
             face, ink = (mix(AMBER, TEXT, 0.25) if hover else AMBER), INK
         else:
             face, ink = (PANEL_HI if hover else PANEL), TEXT
         pygame.draw.rect(self.screen, mix(face, (0, 0, 0), 0.35), rect.move(0, 4), border_radius=14)
-        pygame.draw.rect(self.screen, face, rect, border_radius=14)
+        top = rect.move(0, 3) if down else rect
+        pygame.draw.rect(self.screen, mix(face, TEXT, 0.18) if down else face, top, border_radius=14)
         if label:
-            self.text(label, size, ink, "Medium", center=rect.center)
+            shift = 12 if icon else 0
+            placed = self.text(label, size, ink, "Medium", center=(top.centerx + shift, top.centery))
+            if icon:
+                self.icon(icon, (placed.left - 16, top.centery), ink)
         self.hot.append((rect, action))
         return ink
+
+    def icon(self, name, center, color):
+        x, y = center
+        if name == "pause":
+            for dx in (-6, 2):
+                pygame.draw.rect(self.screen, color, (x + dx, y - 7, 4, 14), border_radius=2)
+        elif name == "restart":
+            pygame.draw.arc(self.screen, color, (x - 8, y - 8, 16, 16), 1.2, 6.0, 3)
+            pygame.draw.polygon(self.screen, color, ((x + 3, y - 10), (x + 10, y - 5), (x + 2, y - 2)))
 
     def arrow(self, center, direction, color, size=12):
         cx, cy = center
@@ -896,13 +936,29 @@ class PhysicsGame(Editor, Assist):
                 d[axis] = min(high, max(low, d[axis]))
                 d[axis + 2] *= -0.75
         pygame.draw.rect(self.screen, WALL_EDGE, box, 4, border_radius=16)
-        self.arrow(box.center, self.demo_dir, mix(FIELD_TOP, TEXT, 0.18), 70)
+        gx, gy = ARROWS[self.demo_dir]
+        for k in range(3):                      # three chevrons drifting the way it falls
+            t = ((self.frame / 50 + k / 3) % 1)
+            px = box.centerx + gx * (t - 0.5) * 150
+            py = box.centery + gy * (t - 0.5) * 150
+            color = mix(FIELD_TOP, TEXT, 0.3 * math.sin(t * math.pi))
+            pygame.draw.lines(self.screen, color, False,
+                              [(px - gx * 16 - gy * 30, py - gy * 16 + gx * 30), (px + gx * 10, py + gy * 10),
+                               (px - gx * 16 + gy * 30, py - gy * 16 - gx * 30)], 7)
         self.draw_ball(self.screen, d[:2], 24)
 
-        self.text("Gravity", 72, TEXT, "Bold", topleft=(64, 110))
-        self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 188))
-        self.text("Don't move the ball. Change the world.", 17, MUTED, topleft=(68, 288))
-        self.text(f"Coins: {self.coins()}", 16, AMBER, "Bold", topleft=(68, 314))
+        self.text("Gravity", 72, TEXT, "Bold", topleft=(64, 92))
+        self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 170))
+        self.text("Don't move the ball. Change the world.", 17, MUTED, topleft=(68, 268))
+        have = self.coins()
+        goal = next(((name, TAB_COST[name]) for n, (name, _, _) in enumerate(PAGES)
+                     if name in TAB_COST and not self.tab_open(n)), None)
+        if goal:
+            self.text(f"{have} coins. {goal[1] - have} more opens {goal[0]}.", 15, AMBER, "Medium",
+                      topleft=(68, 300))
+            self.meter((68, 326, 300, 6), have / goal[1], AMBER)
+        else:
+            self.text(f"Coins: {have}", 16, AMBER, "Bold", topleft=(68, 306))
         next_up = self.continue_index()
         self.button((68, 342, 300, 62), f"Play level {self.place(next_up)[1]}",
                     lambda: self.load_level(next_up), primary=True, size=22)
@@ -915,6 +971,13 @@ class PhysicsGame(Editor, Assist):
         self.button((224, 622, 144, 50), "Sound: " + ("off" if self.save_data["muted"] else "on"),
                     lambda: self.toggle("muted"), size=15)
 
+    def meter(self, rect, share, color):
+        rect = pygame.Rect(rect)
+        pygame.draw.rect(self.screen, PANEL, rect, border_radius=rect.h // 2)
+        if share > 0:
+            rect.w = max(rect.h, int(rect.w * min(1, share)))
+            pygame.draw.rect(self.screen, color, rect, border_radius=rect.h // 2)
+
     def quit(self):
         self.running = False
 
@@ -925,6 +988,14 @@ class PhysicsGame(Editor, Assist):
         def scaled(r):
             return pygame.Rect(rect.x + r[0] * sx, rect.y + r[1] * sy,
                                max(2, r[2] * sx), max(2, r[3] * sy))
+        if level.get("dark"):                   # don't give a dark level away
+            pygame.draw.rect(self.screen, (4, 5, 18), rect, border_radius=4)
+            for r, color in self.goal_list(level):
+                pygame.draw.rect(self.screen, color, scaled(r))
+            for i, (x, y) in enumerate(as_balls(level["start_pos"])):
+                pygame.draw.circle(self.screen, BALL_COLORS[i],
+                                   (rect.x + int(x * sx), rect.y + int(y * sy)), 3)
+            return
         for z in level.get("zones", []):
             pygame.draw.rect(self.screen, (110, 88, 200), scaled(z))
         for fan in level.get("fans", []):
@@ -976,11 +1047,11 @@ class PhysicsGame(Editor, Assist):
         self.button((872, 24, 112, 42), "Back", lambda: self.go("MENU"))
         labels = [name for name, _, _ in PAGES] + ["My levels"]
         for page, label in enumerate(labels):
-            self.button((24 + page * 138, 24, 130, 42), label,
+            self.button((24 + page * 105, 24, 101, 42), label,
                         lambda p=page: self.show_tab(p), active=self.page == page, size=15)
         for page, (name, _, _) in enumerate(PAGES):
             if not self.tab_open(page):
-                self.padlock(24 + page * 138 + 120, 30)
+                self.padlock(24 + page * 105 + 88, 21)
         self.text(f"Coins: {self.coins()}", 17, AMBER, "Bold", midleft=(40, 666))
         mouse = pygame.mouse.get_pos()
         if self.page == len(PAGES):
@@ -998,7 +1069,7 @@ class PhysicsGame(Editor, Assist):
             level, slot = self.levels[i], i - start
             card = pygame.Rect(40 + (slot % 4) * 240, 80 + (slot // 4) * 112, 224, 100)
             open_ = self.is_open(i)
-            face = PANEL_HI if open_ and card.collidepoint(mouse) else PANEL
+            face = PANEL_HI if open_ and not self.touching and card.collidepoint(mouse) else PANEL
             pygame.draw.rect(self.screen, face if open_ else mix(INK, PANEL, 0.45), card, border_radius=12)
             tier = TIERS.get(level.get("difficulty"), MUTED)
             pygame.draw.rect(self.screen, tier if open_ else mix(INK, tier, 0.35),
@@ -1018,10 +1089,16 @@ class PhysicsGame(Editor, Assist):
                 self.draw_thumbnail(level, pygame.Rect(card.right - 92, card.y + 10, 82, 62))
                 self.hot.append((card, lambda i=i: self.load_level(i)))
             else:
-                self.text("Locked", 12, MUTED, topleft=(card.x + 16, card.y + 70))
+                self.padlock(card.x + 24, card.y + 74)
+            if open_ and i < CAMPAIGN and i == self.continue_index():
+                pygame.draw.rect(self.screen, AMBER, card, 2, border_radius=12)
             self.text(level.get("difficulty", "").capitalize(), 11, tier if open_ else MUTED,
                       bottomright=(card.right - 10, card.bottom - 7))
 
+        scores = self.save_data["level_scores"]
+        done = sum(str(level["level_id"]) in scores for level in self.levels[first:end])
+        self.text(f"{done} of {end - first} cleared", 15, MUTED, midright=(984, 656))
+        self.meter((844, 672, 140, 6), done / max(1, end - first), MINT)
         if screens > 1:
             self.button((300, 646, 120, 40), "Previous",
                         lambda: setattr(self, "sub", (self.sub - 1) % screens), size=15)
@@ -1105,9 +1182,16 @@ class PhysicsGame(Editor, Assist):
                 ("Coins", self.coins())]
         for i, (label, value) in enumerate(rows):
             y = 150 + i * 90
-            pygame.draw.rect(self.screen, PANEL, (64, y, 560, 72), border_radius=14)
+            pygame.draw.rect(self.screen, PANEL, (64, y, 400, 72), border_radius=14)
             self.text(label, 18, MUTED, midleft=(88, y + 36))
-            self.text(value, 28, TEXT, "Bold", midright=(600, y + 36))
+            self.text(value, 28, TEXT, "Bold", midright=(440, y + 36))
+        for i, (name, first, end) in enumerate(PAGES):
+            y = 150 + i * 63
+            levels = self.levels[first:end]
+            done = sum(str(level["level_id"]) in save["level_scores"] for level in levels)
+            self.text(name, 17, TEXT, "Medium", topleft=(520, y))
+            self.text(f"{done} of {len(levels)}", 15, MUTED, topright=(960, y + 2))
+            self.meter((520, y + 32, 440, 10), done / max(1, len(levels)), MINT)
 
     def draw_field(self):
         f = self.field
@@ -1162,14 +1246,22 @@ class PhysicsGame(Editor, Assist):
                                        max(1, int(BALL_RADIUS * t * 0.7)))
                 self.draw_squashed(f, body.position, self.squash[i], color)
                 self.draw_weight(f, body.position, self.world.weights[i])
+                if self.world.mirrored[i]:
+                    self.draw_mirrored(f, body.position)
                 if self.ready and self.gravity_angle is not None:
                     dx, dy = math.cos(self.gravity_angle), math.sin(self.gravity_angle)
+                    if self.world.mirrored[i]:
+                        dx, dy = -dx, -dy
                     for k in range(1, 4):
                         x, y = body.position
                         pygame.draw.circle(f, color, (int(x + dx * (18 + k * 12)),
                                                       int(y + dy * (18 + k * 12))), 4 - k // 2)
         for p in self.particles:
             p.draw(f)
+        self.draw_lamps(f, self.level.get("lamps", []), self.lit)
+        if self.is_dark():
+            self.draw_darkness(f)
+            pygame.draw.rect(f, WALL_EDGE, (0, 0, 800, 600), 10)
         self.draw_hints(f)
         x, y = FIELD.topleft
         if self.state == "PLAYING" and self.shake > 0.5 and self.save_data["shake"]:
@@ -1200,7 +1292,7 @@ class PhysicsGame(Editor, Assist):
 
         live = self.state == "PLAYING"
         start = len(self.hot)
-        self.button((840, 18, 168, 44), "Pause", lambda: self.go("PAUSED"))
+        self.button((840, 18, 168, 44), "Pause", lambda: self.go("PAUSED"), icon="pause")
         self.text("Gravity", 14, MUTED, midbottom=(STICK_CENTER[0], STICK_CENTER[1] - STICK_RADIUS - 4))
         self.draw_stick()
         air = damping_to_air(self.space.damping)
@@ -1217,7 +1309,7 @@ class PhysicsGame(Editor, Assist):
         elif self.route():
             self.button((840, 360, 78, 40), "Hint", self.show_hint, size=14)
             self.button((930, 360, 78, 40), "Watch", self.ask_watch, size=14)
-        self.button((840, 86, 168, 46), "Restart level", self.restart, size=16)
+        self.button((840, 86, 168, 46), "Restart level", self.restart, size=16, icon="restart")
         self.button((840, 144, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
                     lambda: self.toggle("muted"), size=13)
         self.button((930, 144, 78, 42), "Ghost", lambda: self.toggle("ghost_on"),
@@ -1230,6 +1322,8 @@ class PhysicsGame(Editor, Assist):
 
         if live and self.ready:
             lines = self.wrap(level.get("hint", ""), 15, 520) if level.get("hint") else []
+            if self.preview_left:
+                lines.append(f"Memorise it: lights out in {math.ceil(self.preview_left / FPS)}")
             lines.append("Choose a direction to begin, or press Space")
             pill = pygame.Rect(0, 0, 560, 24 * len(lines) + 22)
             # Sit wherever the message hides the fewest balls and goals.
@@ -1317,7 +1411,13 @@ class PhysicsGame(Editor, Assist):
             self.button((cx - 130, top + 188 + row * 62, 260, 48), label, action, primary=primary)
 
         if self.state == "PAUSED":
-            self.text("Paused", 36, TEXT, "Bold", midtop=(cx, top + 60))
+            self.text("Paused", 36, TEXT, "Bold", midtop=(cx, top + 26))
+            number = "" if self.level_index == -1 else f"{self.place(self.level_index)[1]}. "
+            self.text(number + self.level["name"], 16, MUTED, midtop=(cx, top + 80))
+            for dx, label, value in ((-110, "Lives", self.lives), (0, "Gravity changes", self.changes),
+                                     (110, "Time", f"{self.level_time / FPS:.1f}s")):
+                self.text(value, 24, TEXT, "Bold", midtop=(cx + dx, top + 112))
+                self.text(label, 12, MUTED, midtop=(cx + dx, top + 146))
             choice(0, "Resume", lambda: self.go("PLAYING"), True)
             choice(1, "Restart level", self.restart)
             choice(2, self.exit_label(), self.leave_level)
@@ -1333,8 +1433,12 @@ class PhysicsGame(Editor, Assist):
         else:
             r = self.result
             self.text("Level cleared", 32, MINT, "Bold", midtop=(cx, top + 18))
+            age = self.frame - self.win_frame
             for s in range(3):
-                self.star((cx - 58 + s * 58, top + 98), 25, s < r["stars"])
+                since = age - 10 - s * 14
+                earned = s < r["stars"] and since >= 0
+                grow = 1 + max(0, 10 - since) * 0.05 if earned else 1
+                self.star((cx - 58 + s * 58, top + 98), int(25 * grow), earned)
             best = ", new best" if r["best"] else ""
             if r.get("coins"):
                 best += f", +{r['coins']} coin" + ("s" if r["coins"] > 1 else "")
@@ -1368,6 +1472,7 @@ class PhysicsGame(Editor, Assist):
                 self.running = False
                 return          # the window is gone, so touch nothing else
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                self.touching = bool(getattr(event, "touch", False))
                 # A new touch ends any earlier one whose release never arrived.
                 self.held = None
                 self.stick_held = False
@@ -1380,6 +1485,9 @@ class PhysicsGame(Editor, Assist):
                         if isinstance(action, str):
                             self.held = action
                         else:
+                            self.pressed = (tuple(rect), self.state, self.frame)
+                            if self.state != "EDITOR" and rect.w < 400:
+                                self.sounds.play("tap")
                             action()
                         self.hot = []
                         break
@@ -1453,6 +1561,24 @@ class PhysicsGame(Editor, Assist):
         else:
             {"MENU": self.draw_menu, "SELECT": self.draw_select,
              "STATS": self.draw_stats, "EDITOR": self.draw_editor}[self.state]()
+        if self.state == "WON":
+            for c in self.confetti:
+                if c[5] > 0:
+                    c[0] += c[2]
+                    c[1] += c[3]
+                    c[3] += 0.16
+                    c[5] -= 1
+                    pygame.draw.rect(self.screen, c[4], (c[0], c[1], 7, 5 + c[5] % 12 // 2))
+        screen = "play" if self.state in ("PLAYING", "PAUSED", "WON", "LOST") else self.state
+        if screen != self.shown:
+            self.fade = 8 if self.shown else 0
+            self.shown = screen
+        if self.fade:
+            veil = pygame.Surface((W, H))
+            veil.fill(INK)
+            veil.set_alpha(self.fade * 28)
+            self.screen.blit(veil, (0, 0))
+            self.fade -= 1
         if self.message_timer:
             pill = pygame.Rect(0, 0, 280, 40)
             pill.midbottom = (FIELD.centerx, H - 30)
