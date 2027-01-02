@@ -97,6 +97,8 @@ then `world.py`. I want to ... . Run `tools/leveltool.py check` and
 | `editor.py` | Class `Editor`, mixed into the game: level editor, `problems()` checks. |
 | `assist.py` | Class `Assist`, mixed in: Hint, Watch, checkpoints, recording your own wins. |
 | `dark.py` | Class `Dark`, mixed in: darkness, preview and lamps. Drawing only. |
+| `dev.py` | Class `Developer`, mixed in: edit built-in levels inside the game. |
+| `skins.py` | Ball skins: the drawings, unlock costs and the Ball skins screen. |
 | `sound.py` | All sounds and music, made in code. There are no audio files. |
 | `levels.json` | The built-in levels, as one JSON list. |
 | `levels_previous.json` | An older level set, kept as a backup. The game doesn't load it. |
@@ -317,7 +319,29 @@ The wall blocks the direct route, so the ball goes down, right and up. The solve
 
 ## 8. Making levels
 
-There are three ways.
+There are three ways to make new ones, and developer mode for changing built-in ones.
+
+### Editing a built-in level in the game (developer mode)
+
+1. Set `DEVELOPER_MODE = True` near the top of `main.py` and start the game. All levels
+   are open while it is on.
+2. Open a level, tap **Pause**, then **Edit level**.
+3. Change it. **Level rules** also has **Par**. Nothing is written yet.
+4. Tap **Test play** and win without using a checkpoint. That run becomes the level's
+   new Hint and Watch.
+5. **Back to editor**, then **Save to game**. Saving an unproven level needs a second tap.
+6. **Close** returns to the level. Set the flag back to `False` when you finish.
+
+The first save keeps copies of the originals as `levels.before_edits.json` and
+`routes.before_edits.json.gz`. An edited layout loses its automatic checkpoints, and
+old ghosts are hidden. Gems are not proven: check you can collect them.
+
+`leveltool.py check` accepts such a level because of the recorded win, and
+`leveltool.py help` keeps that recording. `tools/solutions.json` is not updated.
+Name and hint can't be typed in the editor; change them in `levels.json`.
+
+**Copying a new release over your game replaces `levels.json` and `routes.json.gz`.
+Keep your own copies of both if you have edited levels.**
 
 ### A. In the game's editor (no code, works on iPad)
 
@@ -419,12 +443,25 @@ All sit beside `main.py`.
 
 | File | Contents |
 |---|---|
-| `save_data.json` | `version`, `unlocked_levels`, `level_scores`, `level_stars`, `level_gems`, `total_time`, `total_deaths`, `muted`, `music`, `ghost_on`, `shake` |
+| `save_data.json` | `version`, `unlocked_levels`, `level_scores`, `level_stars`, `level_gems`, `total_time`, `total_deaths`, `muted`, `music`, `ghost_on`, `shake`, `skin` |
 | `my_levels.json` | `{"slots": {"1": level}}`. A slot's `level_id` is 1000 + slot. |
 | `my_routes.json.gz` | Recorded wins of your levels |
 | `ghosts.json` | Ghost runs by `level_id` |
 | `custom_level.json` | The old one-level editor format, read once and moved into slot 1 |
 | `problem_log.txt` | Errors, slow frames and freezes. Ask for this when debugging. |
+
+### Ball skins
+
+`SKINS` in `skins.py` lists them in unlock order. The first `FREE` (3) cost nothing, then
+one more opens every `STARS_PER_SKIN` (50) stars. Stars are the rating stars, the sum of
+`level_stars` (diamonds don't count), and are never spent. The eight locked skins open at
+50 to 400 stars. 280 levels hold 840 stars, so there is room for more skins.
+
+A skin shows on the ball in one-ball levels, and on the lives, joystick and menu. Levels
+with more balls keep the plain colours so each ball still matches its goal.
+`UNLOCK_ALL` and `DEVELOPER_MODE` open every skin.
+
+To add one: add a row to `SKINS`, and a branch in `pattern()` if it needs a design.
 
 If you change the meaning of saved data, raise `SAVE_VERSION` and convert old data in
 `load_save_data`.
@@ -563,7 +600,8 @@ The tool grid is nearly full. More tools need smaller buttons or pages.
 | Title, gems, lives, counters | Top, above the room |
 | Room | `FIELD` = (16, 80, 800, 600) |
 | Pause, Restart, Sound, Ghost | Right column from x 840, top |
-| Air thickness, Hint, Watch | Right column, middle |
+| Hint, Watch | Right column, under Sound and Ghost |
+| Air thickness | Right column, just above the joystick |
 | Joystick | `STICK_CENTER` (928, 514), radius 86 |
 
 **Look.** Colours are named constants in `main.py` (`INK` background, `PANEL` surfaces,
@@ -707,5 +745,4 @@ Discussed with the owner, roughly in order of promise. None is started.
 - **Hunter ball:** a spiked ball that falls the way you do; trap it with walls.
 - **Echo ball:** your own moves repeat a few seconds later.
 - Place-your-own-pieces puzzles, limited-moves mode, sticky and ice surfaces, bombs,
-  lasers, size-change rings, rising water, daily challenge, ball skins bought with
-  coins, level share codes.
+  lasers, size-change rings, rising water, daily challenge, level share codes.

@@ -13,6 +13,9 @@ import pygame
 
 from assist import Assist
 from dark import Dark
+from dev import Developer
+import skins
+from skins import Skins
 from editor import CARDS, Editor
 from sound import Sounds
 from world import (BALL_RADIUS, FPS, GEM_RADIUS, PORTAL_RADIUS, SAW_RADIUS, BOB_RADIUS, bar_corners, bob_start, World, as_balls,
@@ -47,6 +50,8 @@ PER_SCREEN = 20
 # Coins needed to open each tab. Every star and every gem you earn is one coin.
 TAB_COST = {"Teamwork": 50, "Expert": 120, "Physics": 200, "Master": 300}
 UNLOCK_ALL = False                     # set to True to try any level while designing
+# True adds "Edit level" to the pause menu of every built-in level, and opens all levels.
+DEVELOPER_MODE = False
 BALL_COLORS = [(255, 200, 87), (108, 196, 255), (224, 140, 255)]
 REDESIGNED = {3, 4, 7, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20}
 
@@ -113,9 +118,10 @@ HIT_DUST = 320      # also throws up dust
 HIT_SHAKE = 520     # also shakes the field
 
 
-class PhysicsGame(Editor, Assist, Dark):
+class PhysicsGame(Editor, Assist, Dark, Developer, Skins):
     field_rect = FIELD
     ball_colors = BALL_COLORS
+    skins_free = False      # every skin open, for developer mode
 
     def __init__(self):
         Sounds.prepare()
@@ -163,6 +169,8 @@ class PhysicsGame(Editor, Assist, Dark):
         self.demo_reset()
         self.assist_init(ROUTES_FILE, MY_ROUTES_FILE)
         self.dark_init()
+        self.dev_init(LEVEL_FILE, ROUTES_FILE)
+        self.skins_free = UNLOCK_ALL or DEVELOPER_MODE
 
     # --- Files ---------------------------------------------------------------
     @staticmethod
@@ -176,7 +184,7 @@ class PhysicsGame(Editor, Assist, Dark):
     def load_save_data(self):
         blank = {"version": SAVE_VERSION, "unlocked_levels": 1, "level_scores": {},
                  "level_stars": {}, "total_time": 0, "total_deaths": 0,
-                 "muted": False, "music": True, "ghost_on": True, "shake": True}
+                 "muted": False, "music": True, "ghost_on": True, "shake": True, "skin": "sunny"}
         data = self.read_json(SAVE_FILE, None)
         if data is None:
             self.save_data = blank
@@ -204,6 +212,10 @@ class PhysicsGame(Editor, Assist, Dark):
             if first <= index < end:
                 return tab, index - first + 1
         return 0, index + 1
+
+    @staticmethod
+    def page_name(tab):
+        return PAGES[tab][0]
 
     def save_game(self):
         try:
@@ -412,15 +424,15 @@ class PhysicsGame(Editor, Assist, Dark):
         pygame.draw.circle(surface, INK, center, 7)
         pygame.draw.circle(surface, (244, 245, 255), center, 7, 2)
 
-    def draw_squashed(self, surface, pos, squash, color):
+    def draw_squashed(self, surface, pos, squash, color, skin=None, turn=0.0):
         """A ball flattened against whatever it just hit."""
         amount, angle = squash
         if amount < 0.04:
-            self.draw_ball(surface, pos, color=color)
+            self.draw_player(surface, pos, color, skin, turn)
             return
         size = BALL_RADIUS * 2 + 4
         ball = pygame.Surface((size, size), pygame.SRCALPHA)
-        self.draw_ball(ball, (size // 2, size // 2), color=color)
+        self.draw_player(ball, (size // 2, size // 2), color, skin, turn)
         turned = pygame.transform.rotate(ball, math.degrees(angle))   # hit axis to x
         w, h = turned.get_size()
         flat = pygame.transform.smoothscale(
@@ -448,7 +460,8 @@ class PhysicsGame(Editor, Assist, Dark):
             for _ in range(28):
                 a, s = random.uniform(0, math.tau), random.uniform(2, 8)
                 self.particles.append(Particle(x, y, math.cos(a) * s, math.sin(a) * s,
-                                               random.choice((BALL_COLORS[i], CORAL)), 40, 6))
+                                               random.choice((skins.colour(self.skin()) if len(self.balls) == 1 else BALL_COLORS[i],
+                                                              CORAL)), 40, 6))
         self.lives -= 1
         self.deaths_here += 1
         self.death_timer = 45
@@ -465,6 +478,7 @@ class PhysicsGame(Editor, Assist, Dark):
             key = str(self.level["level_id"])
             save = self.save_data
             coins = self.coins()
+            had = self.star_total()
             closed = [n for n in range(len(PAGES)) if not self.tab_open(n)]
             if score > save["level_scores"].get(key, 0):
                 save["level_scores"][key] = score
@@ -478,9 +492,13 @@ class PhysicsGame(Editor, Assist, Dark):
                 save["unlocked_levels"] = max(save["unlocked_levels"], unlock)
             self.result["coins"] = self.coins() - coins
             self.result["opened"] = [PAGES[n][0] for n in closed if self.tab_open(n)]
+            self.result["opened"] += [f"{skins.SKINS[skins.KEYS.index(k)][1]} skin" for k in skins.KEYS
+                                      if had < skins.cost(k) <= self.star_total()]
             self.keep_ghost(key)
             save["total_time"] += self.level_time / FPS
             self.save_game()
+        elif self.custom_slot is None:      # a developer test play
+            self.dev_keep_run()
         else:
             self.mark_cleared()
             self.keep_recording()
@@ -530,7 +548,7 @@ class PhysicsGame(Editor, Assist, Dark):
         self.save_game()
 
     def is_open(self, index):
-        if UNLOCK_ALL:
+        if UNLOCK_ALL or DEVELOPER_MODE:
             return True
         return (self.tab_open(self.place(index)[0])
                 and (index >= CAMPAIGN or index < self.save_data["unlocked_levels"]))
@@ -547,7 +565,7 @@ class PhysicsGame(Editor, Assist, Dark):
 
     def tab_open(self, tab):
         name, first, end = PAGES[tab]
-        if UNLOCK_ALL or self.coins() >= TAB_COST.get(name, 0):
+        if UNLOCK_ALL or DEVELOPER_MODE or self.coins() >= TAB_COST.get(name, 0):
             return True
         # Anyone who already cleared a level here keeps the tab.
         return any(str(level["level_id"]) in self.save_data["level_scores"]
@@ -663,6 +681,13 @@ class PhysicsGame(Editor, Assist, Dark):
         pygame.draw.circle(surface, color, (x - 1, y - 1), radius - 2)
         pygame.draw.circle(surface, mix(color, (255, 255, 255), 0.65), (x - radius // 3, y - radius // 3),
                            max(2, radius // 4))
+
+    def draw_player(self, surface, pos, color, skin=None, turn=0.0, radius=BALL_RADIUS):
+        """The chosen skin, or a plain ball in this colour."""
+        if skin and skin != "sunny":
+            skins.draw(surface, skin, pos, radius, turn)
+        else:
+            self.draw_ball(surface, pos, radius, color)
 
     def draw_motes(self, surface, gravity, air):
         """Dust in the air shows the current laws: it falls with gravity, slows in thick air."""
@@ -945,7 +970,7 @@ class PhysicsGame(Editor, Assist, Dark):
             pygame.draw.lines(self.screen, color, False,
                               [(px - gx * 16 - gy * 30, py - gy * 16 + gx * 30), (px + gx * 10, py + gy * 10),
                                (px - gx * 16 + gy * 30, py - gy * 16 - gx * 30)], 7)
-        self.draw_ball(self.screen, d[:2], 24)
+        self.draw_player(self.screen, d[:2], AMBER, self.skin(), d[0] / 24, 24)
 
         self.text("Gravity", 72, TEXT, "Bold", topleft=(64, 92))
         self.text("Puzzle", 72, TEXT, "Bold", topleft=(64, 170))
@@ -964,12 +989,13 @@ class PhysicsGame(Editor, Assist, Dark):
                     lambda: self.load_level(next_up), primary=True, size=22)
         self.button((68, 424, 300, 50), "All levels", lambda: self.go("SELECT"))
         self.button((68, 490, 300, 50), "Level editor", lambda: self.go("EDITOR"))
-        self.button((68, 556, 144, 50), "Stats", lambda: self.go("STATS"))
-        self.button((224, 556, 144, 50), "Quit", self.quit)
-        self.button((68, 622, 144, 50), "Music: " + ("on" if self.save_data["music"] else "off"),
-                    lambda: self.toggle("music"), size=15)
-        self.button((224, 622, 144, 50), "Sound: " + ("off" if self.save_data["muted"] else "on"),
-                    lambda: self.toggle("muted"), size=15)
+        self.button((68, 556, 144, 50), "Ball skins", lambda: self.go("SKINS"))
+        self.button((224, 556, 144, 50), "Stats", lambda: self.go("STATS"))
+        self.button((68, 622, 96, 50), "Music: " + ("on" if self.save_data["music"] else "off"),
+                    lambda: self.toggle("music"), size=13)
+        self.button((170, 622, 96, 50), "Sound: " + ("off" if self.save_data["muted"] else "on"),
+                    lambda: self.toggle("muted"), size=13)
+        self.button((272, 622, 96, 50), "Quit", self.quit, size=13)
 
     def meter(self, rect, share, color):
         rect = pygame.Rect(rect)
@@ -1235,16 +1261,17 @@ class PhysicsGame(Editor, Assist, Dark):
                     pygame.draw.circle(layer, (*TEXT, 130), (x, y), BALL_RADIUS, 2)
                 f.blit(layer, (0, 0))
         if not self.death_timer:
+            skin = self.skin() if len(self.balls) == 1 else None
             for i, (body, trail) in enumerate(zip(self.balls, self.trails)):
-                color = BALL_COLORS[i]
+                color = skins.colour(skin) if skin else BALL_COLORS[i]
                 if self.world.docked[i]:
-                    self.draw_ball(f, body.position, 11, color)
+                    self.draw_player(f, body.position, color, skin, body.angle, 11)
                     continue
                 for k, (x, y) in enumerate(trail):
                     t = (k + 1) / len(trail)
                     pygame.draw.circle(f, mix(FIELD_TOP, color, t * 0.6), (int(x), int(y)),
                                        max(1, int(BALL_RADIUS * t * 0.7)))
-                self.draw_squashed(f, body.position, self.squash[i], color)
+                self.draw_squashed(f, body.position, self.squash[i], color, skin, body.angle)
                 self.draw_weight(f, body.position, self.world.weights[i])
                 if self.world.mirrored[i]:
                     self.draw_mirrored(f, body.position)
@@ -1279,7 +1306,7 @@ class PhysicsGame(Editor, Assist, Dark):
         for i in range(level.get("lives", 3)):
             center = (486 + i * 24, 42)
             if i < self.lives:
-                self.draw_ball(self.screen, center, 9)
+                self.draw_player(self.screen, center, AMBER, self.skin(), radius=9)
             else:
                 pygame.draw.circle(self.screen, PANEL_HI, center, 9, 2)
         self.text("Lives", 12, MUTED, midbottom=(486 + (level.get("lives", 3) - 1) * 12, 28))
@@ -1296,19 +1323,19 @@ class PhysicsGame(Editor, Assist, Dark):
         self.text("Gravity", 14, MUTED, midbottom=(STICK_CENTER[0], STICK_CENTER[1] - STICK_RADIUS - 4))
         self.draw_stick()
         air = damping_to_air(self.space.damping)
-        self.text("Air thickness", 14, MUTED, midtop=(924, 208))
-        self.text(f"{round(air * 100)}%", 28, TEXT, "Bold", midtop=(924, 230))
-        meter = pygame.Rect(850, 282, 148, 14)
+        self.text("Air thickness", 14, MUTED, midtop=(924, 256))
+        self.text(f"{round(air * 100)}%", 28, TEXT, "Bold", midtop=(924, 278))
+        meter = pygame.Rect(850, 330, 148, 14)
         pygame.draw.rect(self.screen, PANEL, meter, border_radius=7)
         if air > 0.01:
             pygame.draw.rect(self.screen, MINT, (meter.x, meter.y, meter.w * air, meter.h), border_radius=7)
-        self.button((840, 310, 78, 40), "Less", "thinner")
-        self.button((930, 310, 78, 40), "More", "thicker")
+        self.button((840, 358, 78, 40), "Less", "thinner")
+        self.button((930, 358, 78, 40), "More", "thicker")
         if self.watch:
-            self.button((840, 360, 168, 40), "Stop watching", self.restart, primary=True, size=15)
+            self.button((840, 198, 168, 40), "Stop watching", self.restart, primary=True, size=15)
         elif self.route():
-            self.button((840, 360, 78, 40), "Hint", self.show_hint, size=14)
-            self.button((930, 360, 78, 40), "Watch", self.ask_watch, size=14)
+            self.button((840, 198, 78, 40), "Hint", self.show_hint, size=14)
+            self.button((930, 198, 78, 40), "Watch", self.ask_watch, size=14)
         self.button((840, 86, 168, 46), "Restart level", self.restart, size=16, icon="restart")
         self.button((840, 144, 78, 42), "Sound" if not self.save_data.get("muted") else "Muted",
                     lambda: self.toggle("muted"), size=13)
@@ -1384,7 +1411,7 @@ class PhysicsGame(Editor, Assist, Dark):
             knob = (cx + math.cos(self.gravity_angle) * 40, cy + math.sin(self.gravity_angle) * 40)
             pygame.draw.line(self.screen, PANEL_HI, STICK_CENTER, knob, 14)
         pygame.draw.circle(self.screen, PANEL_HI, STICK_CENTER, 8)
-        self.draw_ball(self.screen, knob, 30 if self.stick_held else 26)
+        self.draw_player(self.screen, knob, AMBER, self.skin(), radius=30 if self.stick_held else 26)
 
     def wrap(self, text, size, width):
         lines, line = [], ""
@@ -1401,7 +1428,9 @@ class PhysicsGame(Editor, Assist, Dark):
         shade = pygame.Surface(FIELD.size, pygame.SRCALPHA)
         shade.fill((*INK, 190))
         self.screen.blit(shade, FIELD)
-        card = pygame.Rect(0, 0, 420, 514 if self.state == "PAUSED" else 390)
+        editable = DEVELOPER_MODE and self.level_index >= 0
+        tall = (576 if editable else 514) if self.state == "PAUSED" else 390
+        card = pygame.Rect(0, 0, 420, tall)
         card.center = FIELD.center
         pygame.draw.rect(self.screen, INK, card, border_radius=22)
         pygame.draw.rect(self.screen, PANEL_HI, card, 2, border_radius=22)
@@ -1425,6 +1454,8 @@ class PhysicsGame(Editor, Assist, Dark):
                    lambda: self.toggle("shake"))
             choice(4, "Music: " + ("on" if self.save_data["music"] else "off"),
                    lambda: self.toggle("music"))
+            if editable:
+                choice(5, "Edit level", self.dev_open)
         elif self.state == "LOST":
             self.text("Out of lives", 36, CORAL, "Bold", midtop=(cx, top + 60))
             self.text("The level restarts with full lives.", 15, MUTED, midtop=(cx, top + 118))
@@ -1560,7 +1591,7 @@ class PhysicsGame(Editor, Assist, Dark):
                 self.draw_overlay()
         else:
             {"MENU": self.draw_menu, "SELECT": self.draw_select,
-             "STATS": self.draw_stats, "EDITOR": self.draw_editor}[self.state]()
+             "STATS": self.draw_stats, "EDITOR": self.draw_editor, "SKINS": self.draw_skins}[self.state]()
         if self.state == "WON":
             for c in self.confetti:
                 if c[5] > 0:

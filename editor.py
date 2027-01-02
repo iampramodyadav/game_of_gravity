@@ -219,6 +219,9 @@ class Editor:
         self.goal_ball = 0
 
     def choose_tool(self, name):
+        if name == "Flag" and self.dev_index is not None:
+            self.toast("Built-in levels get checkpoints by themselves")
+            return
         if name == self.tool and name in ("Fan", "Pad"):
             self.turn = (self.turn + 1) % len(TURNS)
         elif name == self.tool == "Magnet":
@@ -241,6 +244,9 @@ class Editor:
 
     def autosave(self):
         self.confirm_delete = False
+        if self.dev_index is not None:        # built-in levels are saved only on request
+            self.dev_confirm = None
+            return
         self.my_levels[self.slot] = copy.deepcopy(self.draft)
         self.write_my_levels()
 
@@ -276,7 +282,9 @@ class Editor:
         if trouble:
             self.toast(trouble)
             return
-        self.custom_slot, self.custom_from = slot, origin
+        if origin == "EDITOR" and self.dev_index is not None:
+            level = self.dev_result()          # play exactly what would be saved
+        self.custom_slot, self.custom_from = (None if origin == "EDITOR" and self.dev_index is not None else slot), origin
         self.cancel_drawing()
         self.load_level(-1, level)
 
@@ -632,9 +640,7 @@ class Editor:
         self.text(label, 13, center=(924, y + 17))
         self.button((968, y, 40, 34), "+", up, size=18)
 
-    def draw_editor(self):
-        colors = self.ball_colors
-        draft = self.draft
+    def draw_slot_bar(self):
         self.text("Editor", 26, weight="Bold", midleft=(16, 40))
         self.button((122, 20, 40, 40), "<", lambda: self.browse(-1))
         self.text(f"My level {self.slot}", 15, weight="Medium", center=(235, 40))
@@ -646,6 +652,14 @@ class Editor:
         self.button((722, 20, 94, 40), "Menu", lambda: (self.cancel_drawing(), self.go("MENU")), size=15)
         self.button((840, 18, 168, 44), "Test play",
                     lambda: self.play_mine(self.slot, "EDITOR"), primary=True)
+
+    def draw_editor(self):
+        colors = self.ball_colors
+        draft = self.draft
+        if self.dev_index is not None:
+            self.draw_dev_bar()
+        else:
+            self.draw_slot_bar()
 
         self.draw_editor_field()
 
@@ -688,6 +702,9 @@ class Editor:
             self.stepper(380, f"Air {round(air * 100)}%", lambda: self.step_air(-1), lambda: self.step_air(1))
             lives = draft["lives"]
             self.stepper(428, f"Lives {lives}", lambda: self.step_lives(-1), lambda: self.step_lives(1))
+            if self.dev_index is not None:
+                self.stepper(476, f"Par {draft['par']}", lambda: self.step_par(-1),
+                             lambda: self.step_par(1))
         self.button((840, 640, 168, 40), "Back to tools" if self.show_rules else "Level rules",
                     self.toggle_rules, size=14)
 
@@ -705,7 +722,10 @@ class Editor:
         if self.tool == "Door" and self.door is not None:
             help_text = "Step 2 of 2: drag to draw the plate that opens this door."
         status = problems(draft)
-        if status is None:
+        if status is None and self.dev_index is not None:
+            status = ("Proven: ready to save" if self.dev_proven(self.dev_result())
+                      else "Win a test play to keep Hint and Watch")
+        elif status is None:
             par = self.cleared_par(draft)
             status = f"Cleared by you, par {par}" if par is not None else "Test play to prove it can be cleared"
         self.text(help_text, 13, midleft=(18, 690))

@@ -13,6 +13,12 @@ To add levels or change the code, read [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
 Every star and gem is one coin. Teamwork opens at 50 coins, Expert at 120, Physics
 at 200 and Master at 300. Coins are never spent.
 
+## Ball skins
+
+Tap **Ball skins** on the main menu. Sunny, Coral and Mint are free. One more unlocks
+for every 50 stars you earn, up to Galaxy at 400. These are the three rating stars on each
+level, not diamonds, and they aren't used up.
+
 ## Mirror ball
 
 The **Mirror** tab has two balls: the ringed one is pulled the opposite way. A ball
